@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Проверка, которая всё пропускает, хуже отсутствующей: здесь важны прежде всего отказы. */
 class OpenApiContractTest {
@@ -100,12 +102,44 @@ class OpenApiContractTest {
                             app.assertResponse(
                                     "listMyTasks", 401, PROBLEM, problem("UNAUTHENTICATED"));
                             app.assertResponse("createTask", 403, PROBLEM, problem("CSRF"));
+                            app.assertResponse("getReport", 500, PROBLEM, problem("INTERNAL"));
                         })
                 .doesNotThrowAnyException();
         rejects(
                 () -> app.assertResponse("createTask", 403, PROBLEM, problem("NOT_FOUND")),
                 "ожидался");
+        rejects(
+                () -> app.assertResponse("getReport", 500, PROBLEM, problem("NOT_FOUND")),
+                "ожидался");
         rejects(() -> app.assertResponse("createTask", 403, PROBLEM, "{}"), "'code'");
+        // У внешней системы общих ответов нет.
+        rejects(
+                () -> external.assertResponse("getOperation", 500, PROBLEM, problem("INTERNAL")),
+                "500");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "login",
+                "listMyTasks",
+                "listProblems",
+                "listExchanges",
+                "listUnprocessedMessages",
+                "getReconciliation"
+            })
+    void appDescribesInvalidRequests(String operationId) {
+        assertThatCode(() -> app.assertResponse(operationId, 400, PROBLEM, problem("VALIDATION")))
+                .doesNotThrowAnyException();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"getOperation", "listOperations", "listExecutions"})
+    void externalSystemDescribesInvalidRequests(String operationId) {
+        assertThatCode(() ->
+                        external.assertResponse(
+                                operationId, 400, PROBLEM, problem("MALFORMED_REQUEST")))
+                .doesNotThrowAnyException();
     }
 
     private void rejectsState(String body, String reason) {

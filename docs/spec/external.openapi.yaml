@@ -75,6 +75,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/OperationState' }
+        '400': { $ref: '#/components/responses/MalformedRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404':
           description: |
@@ -115,6 +116,7 @@ paths:
                     type: [integer, 'null']
                     format: int64
                     description: null означает последнюю страницу
+        '400': { $ref: '#/components/responses/MalformedRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '429': { $ref: '#/components/responses/RetryLater' }
         '503': { $ref: '#/components/responses/RetryLater' }
@@ -205,6 +207,7 @@ paths:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/Execution' }
+        '400': { $ref: '#/components/responses/MalformedRequest' }
 
 webhooks:
   operationMessage:
@@ -246,6 +249,11 @@ components:
       schema: { type: string, format: uuid }
 
   responses:
+    MalformedRequest:
+      description: Неверные параметры запроса, MALFORMED_REQUEST
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
     Unauthorized:
       description: Неверный ключ
       content:

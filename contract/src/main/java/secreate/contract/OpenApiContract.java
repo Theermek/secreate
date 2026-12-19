@@ -39,11 +39,14 @@ public final class OpenApiContract {
         closeObjects(document, false);
     }
 
-    /** API приложения для интерфейса. Общие 401 и 403 описаны в начале файла, в info. */
+    /** API приложения для интерфейса. Общие 401, 403 и 500 описаны в начале файла, в info. */
     public static OpenApiContract app() {
         return new OpenApiContract(
                 load("app.openapi.yaml"),
-                Map.of(401, List.of("UNAUTHENTICATED"), 403, List.of("FORBIDDEN", "CSRF")));
+                Map.of(
+                        401, List.of("UNAUTHENTICATED"),
+                        403, List.of("FORBIDDEN", "CSRF"),
+                        500, List.of("INTERNAL")));
     }
 
     /** Внешняя система и управление эмулятором. */
