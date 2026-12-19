@@ -178,18 +178,26 @@ def human_action(row, blocks, tools):
     return None
 
 
+def work_times(rows):
+    """Время строк журнала по возрастанию, без вложений.
+
+    Журнал сабагента начинается с копий прошлых сообщений пользователя с их
+    исходным временем. Они приходят как attachment, работы в них нет.
+    """
+    return [local_time(t) for t in sorted(
+        r["timestamp"] for r in rows if r.get("timestamp") and r.get("type") != "attachment")]
+
+
 def transcript_stats(path):
     """Сводка по журналу одной сессии или одного сабагента."""
-    times, models, versions, branches = [], set(), set(), set()
+    models, versions, branches = set(), set(), set()
     usage, tools, tool_errors = {}, {}, 0
     actions, active_ms = [], 0
     title = None
-    for row in read_lines(path):
+    rows = read_lines(path)
+    times = work_times(rows)
+    for row in rows:
         kind = row.get("type")
-        # Журнал сабагента начинается с копий прошлых сообщений пользователя
-        # с их исходным временем. Они приходят как attachment, работы в них нет.
-        if row.get("timestamp") and kind != "attachment":
-            times.append(row["timestamp"])
         if row.get("version"):
             versions.add(row["version"])
         if row.get("gitBranch"):
@@ -225,8 +233,8 @@ def transcript_stats(path):
         tokens = {name: sum(u.get(field) or 0 for u in usage.values())
                   for name, field in TOKEN_FIELDS.items()}
     return {
-        "started_at": local_time(min(times, default=None)),
-        "ended_at": local_time(max(times, default=None)),
+        "started_at": times[0] if times else None,
+        "ended_at": times[-1] if times else None,
         "models": sorted(models),
         "versions": sorted(versions),
         "branches": sorted(branches),
@@ -261,22 +269,48 @@ def session_runs(events):
     return runs
 
 
-def agent_runs(agent_id, events, stats):
+def agent_runs(agent_id, events, times):
     """Отрезки работы сабагента: между ними он простаивает, иногда долго.
 
-    Без событий известен один отрезок — по журналу.
+    Границы дают хуки. Если события нет, граница берётся из журнала: Claude Code
+    может сразу продолжить сабагента после SubagentStop без нового SubagentStart.
+    Если и в журнале пусто, остаётся None.
     """
+    def journal(after, before, margin=0):
+        return [t for t in times
+                if (not after or seconds_between(after, t) > 0)
+                and seconds_between(t, before) > margin]
+
     runs = []
     for event in events:
         if event.get("agent_id") != agent_id:
             continue
+        at = local_time(event["ts"])
+        is_open = bool(runs) and not runs[-1]["ended_at"]
         if event["event"] == "SubagentStart":
-            runs.append({"started_at": local_time(event["ts"]), "ended_at": None})
-        elif event["event"] == "SubagentStop" and runs:
-            runs[-1]["ended_at"] = local_time(event["ts"])
-    if not runs and stats["started_at"]:
-        runs.append({"started_at": stats["started_at"], "ended_at": stats["ended_at"]})
+            if not runs and times and seconds_between(times[0], events[0]["ts"]) > 0:
+                runs.append({"started_at": times[0], "ended_at": None})  # начат до хуков
+                is_open = True
+            if is_open:
+                # Первая строка нового отрезка может опередить событие хука.
+                rows = journal(runs[-1]["started_at"], at, margin=1)
+                runs[-1]["ended_at"] = rows[-1] if rows else None
+            runs.append({"started_at": at, "ended_at": None})
+        elif event["event"] == "SubagentStop":
+            if not is_open:
+                rows = journal(runs[-1]["ended_at"] if runs else None, at)
+                runs.append({"started_at": rows[0] if rows else None, "ended_at": None})
+            runs[-1]["ended_at"] = at
+    if not runs and times:
+        runs.append({"started_at": times[0], "ended_at": times[-1]})
     return runs
+
+
+def active_time(runs):
+    """Сумма отрезков в мс. Неполная сумма хуже честного «неизвестно»."""
+    if not runs or not all(r["started_at"] and r["ended_at"] for r in runs):
+        return None
+    return round(1000 * sum(seconds_between(r["started_at"], r["ended_at"]) for r in runs))
 
 
 def seconds_between(start, end):
@@ -285,16 +319,25 @@ def seconds_between(start, end):
 
 def time_conflicts(records):
     """Записи, где время журнала спорит с хуками или с самим собой."""
+    def apart(first, second):
+        return bool(first and second) and abs(seconds_between(first, second)) > MAX_CLOCK_GAP
+
     by_id = {r["id"]: r for r in records}
     for record in records:
         start, end = record["started_at"], record["ended_at"]
-        if not start:
-            continue
-        parent = by_id.get(record["parent_id"]) or {}
-        runs = record.get("runs") if record["type"] == "subagent" else None
-        if (end and seconds_between(start, end) < 0
-                or parent.get("started_at") and seconds_between(parent["started_at"], start) < 0
-                or runs and abs(seconds_between(runs[0]["started_at"], start)) > MAX_CLOCK_GAP):
+        bad = bool(start and end) and seconds_between(start, end) < 0
+        # У сессии родителя можно задать вручную, порядок времени там не обязан
+        # совпадать. Сабагент раньше родителя появиться не может.
+        if record["type"] == "subagent" and record["transcript"]:
+            parent = by_id[record["parent_id"]]["started_at"]
+            runs = record["runs"]
+            lost = (any(not r["started_at"] for r in runs)
+                    or any(not r["ended_at"] for r in runs[:-1]))
+            bad = (bad or lost
+                   or bool(start and parent) and seconds_between(parent, start) < 0
+                   or bool(runs) and (apart(runs[0]["started_at"], start)
+                                      or apart(runs[-1]["ended_at"], end)))
+        if bad:
             yield record["id"]
 
 
@@ -359,16 +402,15 @@ def build_subagents(session_id, transcript, events, notes, kind):
         meta = next(iter(read_meta(path.with_suffix(".meta.json"))), {})
         own_notes = [{"kind": kind}, *notes.get(agent_id, [])]
         stats = transcript_stats(path)
-        runs = agent_runs(agent_id, events, stats)
-        closed = [r for r in runs if r["ended_at"]]
+        runs = agent_runs(agent_id, events, work_times(read_lines(path)))
         record = base_record(agent_id, session_id, stats, own_notes)
         record["task"] = record["task"] or meta.get("description")
         hooked = agent_id in seen
         finished = bool(runs and runs[-1]["ended_at"]) if hooked else meta.get("finished")
         record.update(type="subagent", agent_type=meta.get("agentType"),
                       capture="hooks" if hooked else "backfill", runs=runs,
-                      active_ms=round(1000 * sum(
-                          seconds_between(r["started_at"], r["ended_at"]) for r in closed)),
+                      active_ms=active_time(runs),
+                      ended_at=stats["ended_at"] if finished else None,
                       status="ended" if finished else "unknown", transcript=str(path))
         yield record
     yield from build_untracked_agents(session_id, transcript, events, kind)

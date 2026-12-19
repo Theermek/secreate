@@ -226,11 +226,60 @@ class BuildTest(TempCase):
         self.assertEqual(found["abc"]["status"], "ended")
         self.assertEqual(registry["problems"]["time_conflicts"], [])
 
+    def agent_with_events(self, *events, hooks_from="00:00:00"):
+        """В журнале два отрезка: 01:00–01:30 и 05:00–05:10. События задаёт тест."""
+        self.transcript()
+        self.subagent("abc", *(
+            row for number, (start, end) in enumerate((("01:00", "01:30"), ("05:00", "05:10")))
+            for row in ({"type": "user", "timestamp": f"2026-01-01T00:{start}.000Z",
+                         "message": {"content": "do"}},
+                        assistant(f"c{number}", f"2026-01-01T00:{end}.000Z", 1))))
+        rows = [{"ts": f"2026-01-01T{hooks_from}.000+00:00", "event": "Stop"}]
+        rows += [{"ts": f"2026-01-01T{at}.000+00:00", "event": f"Subagent{kind}",
+                  "agent_id": "abc", "agent_type": "x"} for kind, at in events]
+        self.register(SID, *rows)
+        registry, found = self.build()
+        return found["abc"], registry["problems"]["time_conflicts"]
+
+    def test_subagent_still_running_after_resume_has_no_end(self):
+        agent, conflicts = self.agent_with_events(
+            ("Start", "00:01:00"), ("Stop", "00:01:30"), ("Start", "00:05:00"))
+        self.assertEqual((agent["status"], agent["ended_at"], agent["active_ms"], conflicts),
+                         ("unknown", None, None, []))
+
+    def test_missing_hook_event_is_restored_from_journal(self):
+        # Второй случай настоящий: Claude Code продолжает сабагента без Start.
+        for events in ((("Start", "00:01:00"), ("Start", "00:05:00"), ("Stop", "00:05:10")),
+                       (("Start", "00:01:00"), ("Stop", "00:01:30"), ("Stop", "00:05:10"))):
+            agent, conflicts = self.agent_with_events(*events)
+            self.assertEqual((len(agent["runs"]), agent["active_ms"], conflicts),
+                             (2, 40_000, []), events)
+
+    def test_boundary_missing_everywhere_is_reported_not_guessed(self):
+        agent, conflicts = self.agent_with_events(
+            ("Start", "00:01:00"), ("Start", "00:01:20"), ("Stop", "00:05:10"))
+        self.assertEqual((agent["active_ms"], conflicts), (None, ["abc"]))
+
+    def test_subagent_started_before_hooks_keeps_first_run(self):
+        agent, conflicts = self.agent_with_events(
+            ("Start", "00:05:00"), ("Stop", "00:05:10"), hooks_from="00:04:00")
+        self.assertEqual((len(agent["runs"]), agent["active_ms"], conflicts), (2, 40_000, []))
+        agent, conflicts = self.agent_with_events(("Stop", "00:05:10"), hooks_from="00:04:00")
+        self.assertEqual((agent["active_ms"], conflicts), (250_000, []))
+
+    def test_parent_set_by_hand_may_start_later(self):
+        self.transcript()
+        later = self.slug / f"{OTHER}.jsonl"
+        write_jsonl(later, [assistant("z", "2026-02-01T00:00:00.000Z", 1)])
+        write_jsonl(self.data / "notes.jsonl", [{"session_id": SID, "parent": OTHER}])
+        self.assertEqual(self.build()[0]["problems"]["time_conflicts"], [])
+
     def test_journal_time_that_contradicts_hooks_is_reported(self):
         self.transcript()
         self.subagent("abc", assistant("c1", "2026-01-01T00:01:00.000Z", 1))
-        self.register(SID, {"ts": "2026-01-01T00:12:00.000+00:00", "event": "SubagentStart",
-                            "agent_id": "abc", "agent_type": "x"})
+        self.register(SID, {"ts": "2026-01-01T00:00:00.000+00:00", "event": "SessionStart"},
+                      {"ts": "2026-01-01T00:12:00.000+00:00", "event": "SubagentStart",
+                       "agent_id": "abc", "agent_type": "x"})
         registry, found = self.build()
         self.assertEqual(registry["problems"]["time_conflicts"], ["abc"])
         self.assertEqual(found["abc"]["status"], "unknown")
