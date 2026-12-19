@@ -46,6 +46,8 @@ toolchain() {
         "/opt/homebrew/opt/openjdk@$jdk/libexec/openjdk.jdk/Contents/Home" \
         "/usr/local/opt/openjdk@$jdk/libexec/openjdk.jdk/Contents/Home" \
         /usr/lib/jvm/*; do
+        # Без этого пустой кандидат проверил бы /bin/javac.
+        [ -n "$home" ] || continue
         case "$("$home/bin/javac" -version 2>/dev/null || true)" in
             "javac $jdk" | "javac $jdk."*) found=$home; break ;;
         esac
@@ -53,23 +55,27 @@ toolchain() {
     [ -n "$found" ] || { echo "Не найден JDK $jdk, задайте JAVA_HOME." >&2; exit 1; }
     export JAVA_HOME="$found"
 
-    major=$(cat .nvmrc)
+    required=$(sed -n 's/.*"node": ">=\([0-9]*\.[0-9]*\)".*/\1/p' web/package.json)
     if ! node_fits "$(command -v node || true)"; then
         found=
-        for node in "${NVM_DIR:-$HOME/.nvm}/versions/node/v$major."*/bin/node; do
-            if node_fits "$node"; then found=$node; fi
+        for node in "${NVM_DIR:-$HOME/.nvm}/versions/node/v${required%.*}."*/bin/node \
+            "/opt/homebrew/opt/node@${required%.*}/bin/node" \
+            "/usr/local/opt/node@${required%.*}/bin/node"; do
+            if node_fits "$node"; then found=$node; break; fi
         done
-        [ -n "$found" ] || { echo "Не найден Node $major или новее (см. .nvmrc)." >&2; exit 1; }
+        [ -n "$found" ] || { echo "Не найден Node ${required%.*}, не старше $required." >&2; exit 1; }
         PATH=$(dirname "$found"):$PATH
         export PATH
     fi
 }
 
+# Та же старшая версия и не ниже минимальной: 22.12 подходит, 22.9 и 23.0 нет.
 node_fits() {
     [ -x "$1" ] || return 1
     version=$("$1" --version)
     version=${version#v}
-    [ "${version%%.*}" -ge "$major" ]
+    minor=${version#*.}
+    [ "${version%%.*}" = "${required%.*}" ] && [ "${minor%%.*}" -ge "${required#*.}" ]
 }
 
 # Ставит пакеты, только если их нет или lock-файл новее.

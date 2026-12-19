@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "check": "biome ci . && tsc && vitest run",
+    "check": "biome ci --error-on-warnings .&& tsc && vitest run",
     "fix": "biome check --write ."
   },
   "dependencies": {
