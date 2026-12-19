@@ -38,24 +38,30 @@ BLOCKING = ("sessions_without_outcome", "commits_without_trailer", "commits_with
 
 EMAIL = re.compile(r"[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 # Журнал, прочитанный агентом, лежит внутри строки как JSON с экранированными
-# кавычками. Значение кончается кавычкой того же уровня экранирования или обрывом.
-NESTED = re.compile(r'(?P<e>\\*)"(?P<key>thinking|signature|accountUuid|organizationUuid)(?P=e)"'
-                    r'(?P<sep>\s*:\s*)(?P=e)"(?P<value>.+?)(?:(?<!\\)(?P=e)"|\Z)', re.S)
-NESTED_LEFT = re.compile(r'\\*"(?:thinking|signature|accountUuid|organizationUuid)\\*"\s*:\s*'
-                         r'\\*"(?!\[удалено)[^"\\]')
-HEADER_LEFT = re.compile(r"(?i)\b(?:(?:set-)?cookie|authorization)\\*[\"']?\s*:\s*\\*[\"']?"
-                         r"(?!\[удалено)[^\s\"'\\]")
+# кавычками или как вывод Python с одинарными. Значение кончается кавычкой того же
+# уровня экранирования или обрывом.
+NESTED_KEYS = "thinking|signature|accountUuid|organizationUuid"
+NESTED = re.compile(rf"""(?P<e>\\*)(?P<q>["'])(?P<key>{NESTED_KEYS})(?P=e)(?P=q)(?P<sep>\s*:\s*)"""
+                    r"""(?P=e)(?P<v>["']).*?(?:(?<!\\)(?P=e)(?P=v)|\Z)""", re.S)
+# Кавычки разного уровня: где кончается значение, не понять, убирается вся строка.
+NESTED_LEFT = re.compile(rf"""(["'](?:{NESTED_KEYS})\\*["']\s*:\s*\\*["'])"""
+                         r"""(?!\[удалено)(?!\\*["'])(?:(?!\\+n)[^\n])+""")
+# Вместе с остатком строки: внутри значения бывают и кавычки, и списки.
+# Имя без значения, например в шаблоне поиска, не считается.
+HEADER = re.compile(r"(?i)\b(?:(?:set-)?cookie|authorization)\\*[\"']?\s*:[ \t]*"
+                    r"(?=(?:(?!\\+n)[^\n])*\w)(?:(?!\\+n)[^\n])+")
+LONG_BASE64 = re.compile(r"[A-Za-z0-9+/_-]{400,}={0,2}")
 SECRETS = (
     ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*"
                                r"PRIVATE KEY-----|\Z)", re.S)),
     ("token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[\w-]{20,}"
                          r"|xox[a-z]-[\w-]{10,}|(?:AKIA|ASIA)[A-Z0-9]{16}|npm_[A-Za-z0-9]{30,}"
                          r"|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*)")),
-    ("header", re.compile(r"(?i)\b(?:(?:set-)?cookie|authorization)\\*[\"']?\s*:\s*\\*[\"']?"
-                          r"[^\s\"'\\][^\n\"'\\]*")),
+    ("header", HEADER),
     ("url_password", re.compile(r"(?<=://)[^\s/:@\"']+:[^\s/@\"']+(?=@)")),
     # Картинку ни шаблоны, ни gitleaks не прочитают.
-    ("binary", re.compile(r"[A-Za-z0-9+/]{400,}={0,2}")),
+    ("binary", LONG_BASE64),
+    ("binary", re.compile(r"(?:[A-Za-z0-9+/]{76}(?:\\+n|\r?\n)){4,}[A-Za-z0-9+/]*={0,2}")),
 )
 
 
@@ -110,6 +116,8 @@ class Cleaner:
 
     def text(self, value):
         value = NESTED.sub(self._nested, value)
+        value, hits = NESTED_LEFT.subn(r"\1[удалено до конца строки]", value)
+        self.counts["nested_unclear"] += hits
         for name, pattern in SECRETS:
             value, hits = pattern.subn(f"[удалено: {name}]", value)
             self.counts[name] += hits
@@ -129,9 +137,9 @@ class Cleaner:
         return "[удалено: email]"
 
     def _nested(self, match):
-        key, quoted = match["key"], match["e"] + '"'
+        key, quote_key, quote_value = match["key"], match["e"] + match["q"], match["e"] + match["v"]
         self.counts["thinking" if key in ("thinking", "signature") else "service_field"] += 1
-        return f"{quoted}{key}{quoted}{match['sep']}{quoted}[удалено]{quoted}"
+        return f"{quote_key}{key}{quote_key}{match['sep']}{quote_value}[удалено]{quote_value}"
 
     def path(self, relative):
         """Имена файлов тоже могут содержать личное."""
@@ -157,6 +165,9 @@ class Cleaner:
             elif key.lower() in HEADER_KEYS:
                 self.counts["header"] += 1
                 result[key] = "[удалено: header]"
+            elif key == "thinking" and isinstance(inner, str):
+                self.counts["thinking"] += 1
+                result[key] = "[удалено]"
             else:
                 result[self.text(key)] = self.value(inner)
         return result
@@ -291,25 +302,53 @@ def usage_summary(records, at):
     }
 
 
-def leaks(root, cleaner):
-    """Независимая проверка готовых файлов: по сырому тексту и через gitleaks."""
-    found = []
+def strings(value):
+    """Все строки разобранного JSON. Пара «ключ: строка» отдаётся ещё и вместе,
+    чтобы имя поля было видно рядом со значением."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield f'"{key}": "{item}"' if isinstance(item, str) else key
+            yield from strings(item)
+
+
+def places(root):
+    """Проверяемые тексты и где они находятся, вместе с именами файлов."""
     for order, path in enumerate(sorted(p for p in root.rglob("*") if p.is_file())):
-        lines = path.read_text(encoding="utf-8").split("\n")
-        name = path.relative_to(root)
-        # Строка 0 — само имя файла.
-        for number, line in enumerate([str(name), *lines]):
-            lowered = line.lower()
-            # Путь сверяется с учётом регистра: /users/<логин> есть и в адресах GitHub.
-            checks = (
-                ("личное слово или путь", any(p in line for p in cleaner.paths)
-                 or any(term in lowered for term in cleaner.terms)),
-                ("email", any(map(private_email, EMAIL.finditer(line)))),
-                ("рассуждения или id аккаунта", NESTED_LEFT.search(line)),
-                ("cookie или authorization", HEADER_LEFT.search(line)))
-            # Имя с находкой не печатается: оно само может быть личным.
-            place = f"{name}:{number}" if number else f"имя файла № {order}"
-            found += [f"{place}: {problem}" for problem, hit in checks if hit]
+        name, text = path.relative_to(root), path.read_text(encoding="utf-8")
+        # Само имя в отчёт не попадает: оно может быть личным.
+        yield f"имя файла № {order}", str(name)
+        if path.suffix == ".json":
+            for item in strings(json.loads(text)):
+                yield str(name), item
+            continue
+        for number, line in enumerate(text.split("\n"), 1):
+            found = strings(json.loads(line)) if path.suffix == ".jsonl" and line else [line]
+            for item in found:
+                yield f"{name}:{number}", item
+
+
+def leaks(root, cleaner):
+    """Независимая проверка готовых файлов: по их значениям и через gitleaks."""
+    found = []
+    for place, text in places(root):
+        lowered = text.lower()
+        # Путь сверяется с учётом регистра: /users/<логин> есть и в адресах GitHub.
+        checks = (
+            ("личное слово или путь", any(p in text for p in cleaner.paths)
+             or any(term in lowered for term in cleaner.terms)),
+            ("email", any(map(private_email, EMAIL.finditer(text)))),
+            ("рассуждения или id аккаунта", NESTED_LEFT.search(text)),
+            ("cookie или authorization", any(
+                "[удалено: header]" not in hit.group() for hit in HEADER.finditer(text))),
+            ("двоичные данные", LONG_BASE64.search(text)))
+        for problem, hit in checks:
+            if hit and f"{place}: {problem}" not in found:
+                found.append(f"{place}: {problem}")
     if not shutil.which("gitleaks"):
         raise LeakFound("gitleaks не установлен, без него архив не проверить")
     report = root.parent / "gitleaks.json"
@@ -360,7 +399,8 @@ def readme(meta, usage, registry):
   до появления хуков и восстановлен по журналу; то же значит `capture: backfill`.
 - `kind: test` — сессии для проверки самого реестра.
 - `internal_calls` — служебные вызовы Claude Code, пояснение там же.
-- `outcome_source: transcript` — исход взят из отчёта самого сабагента.
+- `outcome_source`: `note` — исход записан вручную, `report` — начало отчёта самого
+  сабагента, `last_message` — отчёта не было, взято его последнее сообщение.
 
 ## Объём
 

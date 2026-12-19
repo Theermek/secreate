@@ -149,6 +149,36 @@ class ArchiveTest(TempCase):
         self.assertEqual(before, {p: p.read_bytes() for p in self.projects.rglob("*")
                                   if p.is_file()})
 
+    def test_tricky_values_are_removed_and_neighbours_survive(self):
+        empty = json.dumps({"thinking": "", "signature": "тайна", "note": "видно"},
+                           ensure_ascii=False)
+        wrapped = "\n".join(["QUJD" * 19] * 5)
+        for text, visible in (
+                (empty, "видно"), (json.dumps(empty, ensure_ascii=False), "видно"),
+                (str({"thinking": "тайна", "signature": "тайна", "note": "видно"}), "видно"),
+                ('"set-cookie": ["sid=тайна"]\nвидно', "видно"),
+                ('Cookie: a="1"; sid=тайна\\nвидно', "видно"),
+                ('Authorization: Digest username="u", response="тайна"\nвидно', "видно"),
+                (wrapped + "\nвидно", "видно"),
+                ('\\"thinking": \\\\"тайна\\"\nвидно', "видно"),  # уровни не совпадают
+                ('"thinking": "\\nтайна"\nвидно', "видно"),
+                ('{"pattern": "set-cookie:"}', "set-cookie:"), ("Cookie:\nвидно", "Cookie:\nвидно")):
+            cleaned = session_archive.Cleaner(HOME, []).text(text)
+            self.assertNotIn("тайна", cleaned, text)
+            self.assertNotIn("QUJDQUJD", cleaned)
+            self.assertIn(visible, cleaned, text)
+
+    def test_words_that_only_look_like_headers_do_not_block_archive(self):
+        cleaner = session_archive.Cleaner(HOME, [])
+        root = self.tmp / "ready"
+        root.mkdir()
+        rows = [{"pattern": "set-cookie:", "path": "x"}, {"text": "Cookie:\nдалее"},
+                {"thinking": "мысль"}, {"thinking": {"type": "adaptive"}}]
+        write_jsonl(root / "a.jsonl", map(cleaner.value, rows))
+        self.assertEqual(self.leaks(root, cleaner), [])
+        write_jsonl(root / "a.jsonl", [{"thinking": "мысль"}])
+        self.assertEqual(len(self.leaks(root, cleaner)), 1)
+
     def test_own_check_sees_each_kind_of_leak(self):
         cleaner = session_archive.Cleaner(HOME, ["другой-проект"])
         root = self.tmp / "ready"

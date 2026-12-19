@@ -440,7 +440,7 @@ def subagent_record(agent_id, session_id, stats, notes, finished=False):
     report = stats["report"] or (stats["last_words"] if finished else None)
     if not record["outcome"] and report:
         record["outcome"] = textwrap.shorten(report, 300, placeholder=" …")
-        record["outcome_source"] = "transcript"
+        record["outcome_source"] = "report" if stats["report"] else "last_message"
     record["cost"], record["cost_note"] = None, COST_IN_PARENT
     return record
 

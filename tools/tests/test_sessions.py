@@ -394,7 +394,7 @@ class BuildTest(TempCase):
         self.subagent("abc", assistant("c1", "2026-01-01T00:00:06.000Z", 7), report)
         agent = self.build()[1]["abc"]
         self.assertEqual((agent["outcome"], agent["outcome_source"]),
-                         ("Вердикт: всё хорошо", "transcript"))
+                         ("Вердикт: всё хорошо", "report"))
         write_jsonl(self.data / "notes.jsonl", [{"session_id": "abc", "outcome": "принято"}])
         agent = self.build()[1]["abc"]
         self.assertEqual((agent["outcome"], agent["outcome_source"]), ("принято", "note"))
@@ -409,7 +409,9 @@ class BuildTest(TempCase):
         self.assertIn("abc", registry["problems"]["sessions_without_outcome"])
         meta = self.slug / SID / "subagents/agent-abc.meta.json"
         meta.write_text('{"finished": true}')
-        self.assertEqual(self.build()[1]["abc"]["outcome"], "Сейчас посмотрю файл")
+        agent = self.build()[1]["abc"]
+        self.assertEqual((agent["outcome"], agent["outcome_source"]),
+                         ("Сейчас посмотрю файл", "last_message"))
 
     def test_long_outcome_is_cut_between_words(self):
         stats = sessions.transcript_stats(self.tmp / "нет")
