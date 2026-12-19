@@ -26,6 +26,14 @@ docker compose up --build
 демонстрации. Они задаются переменными из `compose.yaml` при первом запуске,
 когда создаётся том.
 
+Вторую копию можно запустить рядом. Ей нужны свои порты и своё имя проекта:
+с общим именем она займёт контейнеры и данные первой.
+
+```
+COMPOSE_PROJECT_NAME=secreate2 WEB_PORT=8112 APP_PORT=8110 \
+EMULATOR_PORT=8111 POSTGRES_PORT=8113 docker compose up --build
+```
+
 ## Разработка
 
 Нужны git, Python 3.9+, JDK 25, Node 22 и, для вливания PR, `gh`. Maven ставить

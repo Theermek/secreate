@@ -7,7 +7,8 @@ COPY app/pom.xml app/
 COPY emulator/pom.xml emulator/
 COPY app/src app/src
 COPY emulator/src emulator/src
-RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -q package -Dmaven.test.skip=true
+# Кэш общий для всех рабочих копий, поэтому сборки ходят в него по очереди.
+RUN --mount=type=cache,target=/root/.m2,sharing=locked ./mvnw -B -q package -Dmaven.test.skip=true
 
 FROM eclipse-temurin:25-jre-alpine AS runtime
 RUN adduser -D -H service
