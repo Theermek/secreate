@@ -42,6 +42,11 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/app
       DB_USER: app
       DB_PASSWORD: ${APP_DB_PASSWORD:-app}
+      EXTERNAL_URL: http://emulator:8080
+      APP_TOKEN: ${APP_TOKEN:-local-app-token}
+      EXTERNAL_TOKEN: ${EXTERNAL_TOKEN:-local-external-token}
+      APP_TIME_ZONE: ${APP_TIME_ZONE:-UTC}
+      APP_DEMO_USERS: ${APP_DEMO_USERS:-true}
     ports:
       - "127.0.0.1:${APP_PORT:-8100}:8080"
 
@@ -54,6 +59,9 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/emulator
       DB_USER: emulator
       DB_PASSWORD: ${EMULATOR_DB_PASSWORD:-emulator}
+      APP_URL: http://app:8080
+      APP_TOKEN: ${APP_TOKEN:-local-app-token}
+      EXTERNAL_TOKEN: ${EXTERNAL_TOKEN:-local-external-token}
     ports:
       - "127.0.0.1:${EMULATOR_PORT:-8101}:8080"
 

@@ -16,8 +16,9 @@
   <version>0.1.0-SNAPSHOT</version>
   <packaging>pom</packaging>
 
-  <!-- Сервисы не зависят друг от друга: связь только по HTTP. -->
+  <!-- Сервисы не зависят друг от друга: связь только по HTTP. contract нужен их тестам. -->
   <modules>
+    <module>contract</module>
     <module>app</module>
     <module>emulator</module>
   </modules>

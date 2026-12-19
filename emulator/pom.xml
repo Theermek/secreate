@@ -12,6 +12,15 @@
 
   <artifactId>emulator</artifactId>
 
+  <dependencies>
+    <dependency>
+      <groupId>secreate</groupId>
+      <artifactId>contract</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
   <build>
     <finalName>emulator</finalName>
     <plugins>

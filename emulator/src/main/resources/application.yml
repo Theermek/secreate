@@ -14,6 +14,13 @@ spring:
     virtual:
       enabled: true
 
+secreate:
+  emulator:
+    # Куда отправлять сообщения о состоянии операций.
+    app-url: ${APP_URL:http://localhost:${APP_PORT:8100}}
+    app-token: ${APP_TOKEN:local-app-token}
+    external-token: ${EXTERNAL_TOKEN:local-external-token}
+
 server:
   port: ${PORT:${EMULATOR_PORT:8101}}
   shutdown: graceful
