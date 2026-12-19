@@ -1,0 +1,25 @@
+#!/bin/sh
+# Формат сообщения: Conventional Commits. Этот же скрипт вызывает CI
+# через tools/check-commits.sh, поэтому правило описано в одном месте.
+set -eu
+
+# У merge-коммита свой заголовок.
+if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    exit 0
+fi
+
+types='feat|fix|docs|refactor|perf|test|build|ci|chore|revert'
+message=$(grep -v '^#' "$1" || true)
+subject=$(printf '%s\n' "$message" | sed -n '1p')
+second=$(printf '%s\n' "$message" | sed -n '2p')
+
+fail() {
+    printf 'Сообщение коммита отклонено: %s\n  %s\n' "$1" "$subject" >&2
+    printf 'Нужно: тип(область): описание. Типы: %s\n' "$types" >&2
+    exit 1
+}
+
+printf '%s\n' "$subject" | grep -Eq "^($types)(\([a-z0-9-]+\))?!?: [^ ].*" ||
+    fail 'заголовок не по Conventional Commits'
+[ "$(printf '%s' "$subject" | wc -c)" -le 100 ] || fail 'заголовок длиннее 100 байт'
+[ -z "$second" ] || fail 'вторая строка должна быть пустой'

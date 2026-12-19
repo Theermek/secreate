@@ -1,0 +1,25 @@
+#!/bin/sh
+# Перед коммитом: адрес автора, секреты в индексе, линтеры и быстрые тесты.
+set -eu
+
+for ident in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT; do
+    case "$(git var "$ident")" in
+        *@users.noreply.github.com\>*) ;;
+        *)
+            echo "Коммит остановлен: $ident не является адресом GitHub noreply." >&2
+            echo "Репозиторий публичный. Задайте адрес: git config user.email <id>+<login>@users.noreply.github.com" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if command -v gitleaks >/dev/null 2>&1; then
+    gitleaks git --staged --no-banner --redact --log-level warn .
+else
+    echo "Предупреждение: gitleaks не установлен, секреты не проверены." >&2
+fi
+
+# git передаёт хуку свои переменные, в worktree среди них GIT_DIR.
+# Тесты создают собственные репозитории, и эти переменные им мешают.
+unset $(git rev-parse --local-env-vars)
+./dev check
