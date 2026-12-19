@@ -125,8 +125,21 @@ def cmd_hook(_args):
 
 # --- note -------------------------------------------------------------------
 
+def resolve_id(prefix):
+    """Полный id по началу. Иначе пояснение записалось бы и молча потерялось."""
+    registry = data_dir() / "registry.json"
+    known = []
+    if registry.is_file():
+        known = [s["id"] for s in json.loads(registry.read_text(encoding="utf-8"))["sessions"]]
+    matches = [known_id for known_id in known if known_id.startswith(prefix)]
+    if len(matches) != 1:
+        reason = "подходит несколько" if matches else "нет такой"
+        raise SystemExit(f"Сессия {prefix}: {reason}. Обновите реестр: tools/sessions.py build")
+    return matches[0]
+
+
 def cmd_note(args):
-    note = {"ts": now(), "session_id": args.session}
+    note = {"ts": now(), "session_id": resolve_id(args.session)}
     for field in ("kind", "task", "outcome", "parent", "comment"):
         if getattr(args, field):
             note[field] = getattr(args, field)

@@ -254,11 +254,24 @@ class BuildTest(TempCase):
 
     def test_note_overrides_labels(self):
         self.transcript()
+        self.data.mkdir()
+        (self.data / "registry.json").write_text(json.dumps(self.build()[0]))
         with mock.patch.dict(os.environ, {"SECREATE_SESSIONS_DIR": str(self.data)}):
-            sessions.main(["note", SID, "--task", "2", "--outcome", "done", "--parent", OTHER])
+            sessions.main(["note", SID[:8], "--task", "2", "--outcome", "done",
+                           "--parent", OTHER])
         session = self.build()[1][SID]
         self.assertEqual((session["task"], session["outcome"], session["parent_id"]),
                          ("2", "done", OTHER))
+
+    def test_note_for_unknown_or_ambiguous_session_is_refused(self):
+        self.data.mkdir()
+        (self.data / "registry.json").write_text(
+            json.dumps({"sessions": [{"id": "abc1"}, {"id": "abc2"}]}))
+        with mock.patch.dict(os.environ, {"SECREATE_SESSIONS_DIR": str(self.data)}):
+            for prefix in ("zzz", "abc"):
+                with self.assertRaises(SystemExit):
+                    sessions.main(["note", prefix, "--outcome", "done"])
+        self.assertFalse((self.data / "notes.jsonl").exists())
 
     def test_commits_link_both_ways_and_problems_are_reported(self):
         self.transcript()
