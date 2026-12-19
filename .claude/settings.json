@@ -14,13 +14,9 @@
       "Bash(gh run view:*)"
     ],
     "ask": [
-      "Bash(./dev merge:*)",
-      "Bash(/*/dev merge*)",
-      "Bash(../*dev merge*)",
-      "Bash(sh dev merge*)",
-      "Bash(sh */dev merge*)",
-      "Bash(bash dev merge*)",
-      "Bash(bash */dev merge*)",
+      "Bash(./dev merge-approved:*)",
+      "Bash(*dev merge-approved*)",
+      "Bash(*dev\" merge-approved*)",
       "Bash(gh pr merge:*)",
       "Bash(gh repo create:*)",
       "Bash(gh repo edit:*)",

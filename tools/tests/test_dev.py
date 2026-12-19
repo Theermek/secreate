@@ -290,5 +290,142 @@ class DropBranchTest(DevCase):
         self.assertEqual(failed.stderr, "error connecting to api.github.com\n")
 
 
+FAKE_GH_MERGE = """#!/bin/sh
+echo "$*" >>"$FAKE_LOG"
+case "$*" in
+    *headRefOid*) echo "${FAKE_HEAD:-$(git rev-parse origin/topic)}" ;;
+    *baseRefName*) echo "${FAKE_BASE:-main}" ;;
+    *title*) echo "feat: a" ;;
+    "pr checks"*) exit "${FAKE_CI:-0}" ;;
+esac
+"""
+
+JAVA_TEST = "app/src/test/java/OneTest.java"
+WEB_TEST = "web/src/App.test.tsx"
+
+
+class MergePolicyTest(DevCase):
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "bin/gh").write_text(FAKE_GH_MERGE)
+        self.git("config", "user.email", "1+a@users.noreply.github.com")
+        self.write("tools/merge_policy.py", (ROOT / "tools/merge_policy.py").read_text())
+        self.write("tools/check-commits.sh", "#!/bin/sh\n")
+        (self.repo / "tools/check-commits.sh").chmod(0o755)
+        self.write("app/src/main/java/One.java", "class One {}\n")
+        self.write(JAVA_TEST, "@Test\nvoid a() {\n    assertThat(x).isEqualTo(1);\n}\n")
+        self.write(WEB_TEST, "test('a', () => {\n  expect(1).toBe(1);\n});\n")
+        self.commit("chore: base")
+        self.git("push", "-q", "origin", "main")
+        self.git("switch", "-q", "-c", "topic")
+        self.write("docs/merges/core.md", "## PR 1\n")
+
+    def write(self, path, text):
+        file = self.repo / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def merge(self, command="merge", **env):
+        self.commit("feat: a")
+        self.git("push", "-q", "origin", "topic")
+        return self.dev(command, "1", **env)
+
+    def merged(self):
+        return "pr merge 1" in self.log.read_text()
+
+    def refused(self, *expected, **env):
+        result = self.merge(**env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.merged())
+        for text in expected:
+            self.assertIn(text, result.stderr)
+
+    def test_track_code_with_journal_is_merged(self):
+        self.write("app/src/main/java/One.java", "class One { int a; }\n")
+        self.write("app/src/test/java/TwoTest.java", "@Test\nvoid b() { fail(); }\n")
+        self.write(WEB_TEST, "import { b } from './b';\n" + (self.repo / WEB_TEST).read_text()
+                   + "test('b', () => {\n  expect(b).toBe(1);\n});\n")
+        result = self.merge()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.merged())
+
+    def test_protected_files_wait_with_reason(self):
+        for path in ("docs/spec/contract.md", "docs/decisions.md", "app/pom.xml", "web/package.json",
+                     "compose.yaml", "CLAUDE.md", ".claude/settings.json", ".github/workflows/ci.yml",
+                     "dev.toml", "web/src/biome.json"):
+            self.write(path, "x = 1\n")
+        self.refused("docs/spec/contract.md: контракт", "docs/decisions.md: решения",
+                     "app/pom.xml: зависимости", "web/package.json: зависимости",
+                     "compose.yaml: зависимости", "CLAUDE.md: правила",
+                     ".claude/settings.json: правила", ".github/workflows/ci.yml: правила",
+                     "dev.toml: вне кода", "web/src/biome.json: правила", "./dev merge-approved 1")
+
+    def test_branch_cannot_relax_its_own_rules(self):
+        self.write("tools/merge_policy.py", "")
+        self.refused("tools/merge_policy.py: правила")
+
+    def test_deleted_test_waits(self):
+        self.git("rm", "-q", JAVA_TEST)
+        self.refused(f"{JAVA_TEST}: файл теста удалён")
+
+    def test_moved_test_waits(self):
+        (self.repo / "app/src/main/java").mkdir(parents=True, exist_ok=True)
+        self.git("mv", JAVA_TEST, "app/src/main/java/OneTest.java")
+        self.refused(f"{JAVA_TEST}: файл теста удалён")
+
+    def test_skipped_tests_wait(self):
+        self.write(JAVA_TEST, '@Disabled("потом")\n' + (self.repo / JAVA_TEST).read_text())
+        self.write(WEB_TEST, "test.skip('a', () => {\n  expect(1).toBe(1);\n});\n")
+        self.refused("ослаблен: @Disabled", "ослаблен: test.skip")
+
+    def test_removed_or_softened_expectation_waits(self):
+        self.write(JAVA_TEST, "@Test\nvoid a() {\n    assertThat(x).isPositive();\n}\n")
+        self.refused("изменено: assertThat(x).isEqualTo(1);")
+
+    def test_replacing_a_test_with_a_similar_one_waits(self):
+        # Все строки, кроме имени, остались в файле.
+        self.write(JAVA_TEST, "@Test\nvoid b() {\n    assertThat(x).isEqualTo(1);\n}\n")
+        self.refused("изменено: void a() {")
+
+    def test_longer_limit_and_new_image_wait(self):
+        self.write(WEB_TEST, "test('a', () => {\n  expect(1).toBe(1);\n}, 20000);\n")
+        self.write("app/src/test/java/Db.java", 'new PostgreSQLContainer("postgres:1");\n'
+                   'new GenericContainer<>("redis:8");\n')
+        self.refused("срок или число повторов: }, 20000);", "образ в тесте: new PostgreSQL",
+                     "образ в тесте: new Generic")
+
+    def test_missing_journal_red_ci_and_other_base_wait(self):
+        self.write("docs/merges/core.md", "## PR 12\n")
+        self.refused("нет новой записи «## PR 1»")
+        self.write("docs/merges/core.md", "## PR 1\n")
+        self.refused("CI не зелёные", FAKE_CI="8")
+        self.write("README.md", "x\n")
+        self.refused("нацелен на other", FAKE_BASE="other")
+
+    def test_failed_check_is_not_a_permission(self):
+        self.refused("проверка не выполнилась", FAKE_HEAD="0" * 40)
+        (self.tmp / "bin/gh").write_text('#!/bin/sh\necho "$*" >>"$FAKE_LOG"\nexit 4\n')
+        self.write("README.md", "x\n")
+        self.refused()
+
+    def test_missing_rules_in_main_are_not_a_permission(self):
+        self.git("switch", "-q", "main")
+        self.git("rm", "-q", "tools/merge_policy.py")
+        self.git("commit", "-q", "-m", "chore: no rules")
+        self.git("push", "-q", "origin", "main")
+        self.git("switch", "-q", "topic")
+        self.refused("merge_policy.py")
+
+    def test_approved_merge_skips_the_policy(self):
+        self.write("CLAUDE.md", "x\n")
+        result = self.merge("merge-approved")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.merged())
+
+
 if __name__ == "__main__":
     unittest.main()
