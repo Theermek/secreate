@@ -1,0 +1,20 @@
+spring:
+  application:
+    name: emulator
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:8103/emulator}
+    username: ${DB_USER:emulator}
+    password: ${DB_PASSWORD:emulator}
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: ${PORT:8101}
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health

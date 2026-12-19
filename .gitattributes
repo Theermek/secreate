@@ -1,0 +1,3 @@
+# Скрипты выполняются в Linux-контейнерах: CRLF их ломает.
+* text=auto eol=lf
+*.cmd text eol=crlf
