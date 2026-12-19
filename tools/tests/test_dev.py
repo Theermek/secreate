@@ -1,5 +1,6 @@
 """Команды ./dev с настоящим git и подставным gh."""
 import shutil
+import socket
 import subprocess
 import unittest
 
@@ -23,7 +24,7 @@ printf '%s' "${FAKE_DEPENDENTS:-}"
 # Записывает вызовы. inspect находит том или образ, только если он назван
 # в переменной.
 FAKE_DOCKER = """#!/bin/sh
-echo "$*" >>"$FAKE_LOG"
+echo "[${COMPOSE_PROJECT_NAME:-}] $*" >>"$FAKE_LOG"
 [ "$2" != inspect ] || case " ${FAKE_DOCKER_HAS:-} " in *" $3 "*) ;; *) exit 1 ;; esac
 """
 
@@ -115,14 +116,14 @@ class WorktreeTest(DevCase):
         copy = self.add()
         # Имя проекта из окружения не должно увести команду к чужому стенду.
         result = self.dev("worktree", "remove", "one", COMPOSE_PROJECT_NAME="secreate",
-                          FAKE_DOCKER_HAS="secreate-one_postgres secreate-one-verify-app")
+                          COMPOSE_FILE="/other/compose.yaml", FAKE_DOCKER_HAS="secreate-one_postgres secreate-one-verify-app")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(copy.exists())
         self.assertIn("feat/one", self.git("branch").stdout)
         calls = self.log.read_text().splitlines()
         down = [call for call in calls if call.endswith(" down")]
         self.assertEqual(len(down), 1)
-        self.assertIn("-p secreate-one ", down[0])
+        self.assertIn(f"-p secreate-one -f {copy}/compose.yaml ", down[0])
         self.assertFalse([call for call in calls if " rm" in call or "-v" in call.split()])
         self.assertIn("docker volume rm secreate-one_postgres", result.stdout)
         self.assertIn("docker image rm secreate-one-verify-app\n", result.stdout)
@@ -141,6 +142,60 @@ class WorktreeTest(DevCase):
         result = self.dev("worktree", "remove", "one", cwd=copy)
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(copy.exists())
+
+    def test_only_listed_copies_can_be_removed(self):
+        copy = self.add()
+        (self.repo / ".env").write_text("COMPOSE_PROJECT_NAME=secreate\n")
+        clone = self.copies / "clone"
+        self.git("clone", "-q", str(self.tmp / "origin.git"), str(clone))
+        for name in ("../repo", "clone", "missing"):
+            result = self.dev("worktree", "remove", name, cwd=copy)
+            self.assertNotEqual(result.returncode, 0, name)
+        self.assertNotIn(" down", self.log.read_text())
+
+    def test_copy_without_branch_is_kept(self):
+        copy = self.add()
+        self.git("-C", str(copy), "switch", "-q", "--detach")
+        self.git("-C", str(copy), "commit", "-q", "--allow-empty", "-m", "feat: only here")
+        result = self.dev("worktree", "remove", "one")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("не на ветке", result.stderr)
+        self.assertTrue(copy.exists())
+
+    def test_simultaneous_add_is_refused_and_lock_is_released(self):
+        lock = self.repo / ".git/secreate-worktree.lock"
+        lock.mkdir()
+        self.assertNotEqual(self.dev("worktree", "add", "feat/one").returncode, 0)
+        self.assertFalse(self.copies.exists())
+        lock.rmdir()
+        self.add()
+        self.assertFalse(lock.exists())
+
+    def test_busy_port_is_skipped(self):
+        with socket.socket() as busy:
+            try:
+                busy.bind(("127.0.0.1", 8112))
+                busy.listen()
+            except OSError:
+                pass  # порт уже занят настоящим стендом
+            self.assertNotEqual(self.settings(self.add())["APP_PORT"], "8110")
+
+    def test_verify_stack_takes_name_from_copy_not_environment(self):
+        copy = self.add()
+        functions = "/^env_value() {/,/^}/p;/^smoke() {/,/^}/p"
+        script = f'set -eu; eval "$(sed -n \'{functions}\' dev)"; smoke'
+        self.log.write_text("")
+        subprocess.run(["sh", "-c", script], cwd=copy, capture_output=True,
+                       env={**self.env, "COMPOSE_PROJECT_NAME": "secreate"})
+        names = {call.split()[0] for call in self.log.read_text().splitlines()}
+        self.assertEqual(names, {"[secreate-one-verify]"})
+
+    def test_doctor_reports_environment_of_another_copy(self):
+        copy = self.add()
+        self.assertNotIn("чужой стенд", self.dev("doctor", cwd=copy).stderr)
+        result = self.dev("doctor", cwd=copy, POSTGRES_PORT="8103")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unset POSTGRES_PORT", result.stderr)
 
     def test_leftover_volume_is_reported(self):
         result = self.dev("worktree", "add", "feat/one", FAKE_DOCKER_HAS="secreate-one_postgres")

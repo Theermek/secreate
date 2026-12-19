@@ -94,7 +94,7 @@ check_rest() {
         sh -n "$script"
     done
     python3 -m json.tool .claude/settings.json >/dev/null
-    python3 -m unittest discover -s tools/tests
+    python3 tools/run_tests.py
     web_packages
     npm --prefix web run --silent check
 }
@@ -145,6 +145,15 @@ doctor() {
         echo "Git-хуки не включены: ./dev setup" >&2
         failed=1
     fi
+    # Переменные окружения важнее .env и для compose, и для сервисов.
+    for name in COMPOSE_PROJECT_NAME APP_PORT EMULATOR_PORT WEB_PORT POSTGRES_PORT; do
+        eval "actual=\${$name-}"
+        expected=$(env_value "$name" .)
+        if [ -n "$actual" ] && [ -n "$expected" ] && [ "$actual" != "$expected" ]; then
+            echo "$name=$actual в окружении, в .env $expected: команды попадут в чужой стенд. Выполните unset $name" >&2
+            failed=1
+        fi
+    done
     for tool in gh gitleaks; do
         command -v "$tool" >/dev/null || echo "Предупреждение: $tool не установлен." >&2
     done
@@ -186,24 +195,46 @@ worktree_list() {
     done
 }
 
+# Занят ли хоть один из четырёх портов, начиная с указанного.
 port_is_busy() {
-    for offset in 0 1 2 3; do
-        if nc -z 127.0.0.1 $(($1 + offset)) >/dev/null 2>&1; then return 0; fi
-    done
-    return 1
+    python3 - "$1" <<'PYTHON'
+import socket, sys
+base = int(sys.argv[1])
+for port in range(base, base + 4):
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            sys.exit(0)
+sys.exit(1)
+PYTHON
+}
+
+good_track() {
+    echo "$1" | grep -Eqx '[a-z0-9]+(-[a-z0-9]+)*'
 }
 
 worktree_add() {
     branch=${1:?укажите ветку, например feat/outbox}
     # Имя, которое кончается на verify, совпало бы со стендом ./dev verify.
-    if ! echo "$branch" | grep -Eqx '[a-z]+/[a-z0-9]+(-[a-z0-9]+)*' || [ "${branch%verify}" != "$branch" ]; then
+    track=${branch#*/}
+    if [ "$track" = "$branch" ] || ! good_track "${branch%%/*}" || ! good_track "$track" ||
+        [ "${track%verify}" != "$track" ]; then
         echo "Нужна ветка вида тип/имя: строчная латиница, цифры, дефис; имя не кончается на verify." >&2
         exit 1
     fi
-    track=${branch#*/}
     copy=$(copies_dir)/$track
     [ ! -e "$copy" ] || { echo "Уже есть: $copy" >&2; exit 1; }
     require_space
+
+    # Порты заняты, только когда записан .env: без блокировки две копии,
+    # создаваемые одновременно, получили бы одинаковые.
+    lock=$(git rev-parse --path-format=absolute --git-common-dir)/secreate-worktree.lock
+    if ! mkdir "$lock" 2>/dev/null; then
+        echo "Создаётся другая рабочая копия, повторите позже. Если это не так: rmdir $lock" >&2
+        exit 1
+    fi
+    trap 'rmdir "$lock"' EXIT
+    trap 'exit 1' INT TERM
 
     used=$(git worktree list --porcelain | sed -n 's/^worktree //p' |
         while IFS= read -r other; do env_value APP_PORT "$other"; done)
@@ -240,19 +271,27 @@ TEXT
 worktree_remove() {
     track=${1:?укажите имя рабочей копии}
     copy=$(copies_dir)/$track
-    [ -e "$copy/.git" ] || { echo "Нет рабочей копии $copy" >&2; exit 1; }
+    # Путь вроде ../secreate привёл бы к остановке чужого стенда.
+    if ! good_track "$track" || ! git worktree list --porcelain | grep -qFx "worktree $copy"; then
+        echo "Нет рабочей копии $track, список: ./dev worktree list" >&2
+        exit 1
+    fi
     [ "$(cd "$copy" && pwd -P)" != "$(pwd -P)" ] || { echo "Запустите команду из другой рабочей копии." >&2; exit 1; }
     if [ -n "$(git -C "$copy" status --porcelain)" ]; then
         echo "Копия $track оставлена: в ней есть незакоммиченные изменения." >&2
         exit 1
     fi
     branch=$(git -C "$copy" branch --show-current)
+    if [ -z "$branch" ]; then
+        echo "Копия $track оставлена: она не на ветке, её коммиты могли бы потеряться." >&2
+        exit 1
+    fi
     project=$(env_value COMPOSE_PROJECT_NAME "$copy")
     project=${project:-secreate-$track}
     docker compose -p "$project" -f "$copy/compose.yaml" --project-directory "$copy" down
     git worktree remove "$copy"
     rmdir "$(copies_dir)" 2>/dev/null || true
-    echo "Копия $track удалена, ветка ${branch:-(без ветки)} осталась."
+    echo "Копия $track удалена, ветка $branch осталась."
     if docker volume inspect "${project}_postgres" >/dev/null 2>&1; then
         echo "Остались данные. С разрешения пользователя: docker volume rm ${project}_postgres"
     fi
@@ -266,8 +305,9 @@ worktree_remove() {
 # Поднимает стенд с нуля под отдельным именем и на свободных портах,
 # работающий стенд не затрагивает.
 smoke() {
-    project=${COMPOSE_PROJECT_NAME:-$(env_value COMPOSE_PROJECT_NAME .)}
-    COMPOSE_PROJECT_NAME=${project:-secreate}-verify
+    # .env важнее окружения: одно имя на две копии столкнуло бы их проверки.
+    project=$(env_value COMPOSE_PROJECT_NAME .)
+    COMPOSE_PROJECT_NAME=${project:-${COMPOSE_PROJECT_NAME:-secreate}}-verify
     COMPOSE_FILE=compose.yaml:ops/compose.verify.yaml
     APP_PORT=0 EMULATOR_PORT=0 WEB_PORT=0 POSTGRES_PORT=0
     export COMPOSE_PROJECT_NAME COMPOSE_FILE APP_PORT EMULATOR_PORT WEB_PORT POSTGRES_PORT
