@@ -1,0 +1,361 @@
+openapi: 3.1.0
+info:
+  title: Внешняя система исполнения заданий
+  version: 1.0.0
+  description: |
+    Смысл и обязательства сторон описаны в contract.md.
+    Операции /control относятся только к эмулятору и частью контракта не являются.
+servers:
+  - url: http://localhost:8101
+tags:
+  - name: operations
+    description: Контракт внешней системы
+  - name: messages
+    description: Сообщения внешней системы приложению
+  - name: control
+    description: Управление эмулятором
+security:
+  - appToken: []
+
+paths:
+  /api/v1/operations/{operationId}:
+    parameters:
+      - $ref: '#/components/parameters/OperationId'
+    put:
+      tags: [operations]
+      operationId: submitOperation
+      summary: Передать операцию; повтор с тем же содержанием безопасен
+      parameters:
+        - name: Attempt-Id
+          in: header
+          required: true
+          description: Номер попытки, новый при каждой отправке
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OperationContent' }
+      responses:
+        '202':
+          description: Операция принята
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperationState' }
+        '200':
+          description: Операция уже известна, содержание то же
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperationState' }
+        '400':
+          description: Запрос не соответствует контракту
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: Операция известна с другим содержанием, код CONTENT_MISMATCH
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          description: Содержание отвергнуто. Текст detail показывается инициатору
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/RetryLater' }
+        '503': { $ref: '#/components/responses/RetryLater' }
+    get:
+      tags: [operations]
+      operationId: getOperation
+      summary: Текущее состояние операции
+      responses:
+        '200':
+          description: Состояние
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperationState' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: |
+            Операция неизвестна. Только код OPERATION_NOT_FOUND имеет этот смысл,
+            другой 404 означает неверный адрес
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/RetryLater' }
+        '503': { $ref: '#/components/responses/RetryLater' }
+
+  /api/v1/operations:
+    get:
+      tags: [operations]
+      operationId: listOperations
+      summary: Все операции в порядке приёма, для сверки
+      parameters:
+        - name: after
+          in: query
+          description: Значение next предыдущей страницы
+          schema: { type: integer, format: int64, minimum: 0, default: 0 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 500 }
+      responses:
+        '200':
+          description: Страница операций
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/OperationState' }
+                  next:
+                    type: [integer, 'null']
+                    format: int64
+                    description: null означает последнюю страницу
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RetryLater' }
+        '503': { $ref: '#/components/responses/RetryLater' }
+
+  /control/settings:
+    get:
+      tags: [control]
+      operationId: getSettings
+      summary: Включённые режимы
+      security: []
+      responses:
+        '200':
+          description: Режимы
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Settings' }
+    patch:
+      tags: [control]
+      operationId: changeSettings
+      summary: Изменить переданные режимы, остальные не меняются
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SettingsPatch' }
+      responses:
+        '200':
+          description: Режимы после изменения
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Settings' }
+        '400':
+          description: Неверное значение
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /control/reset:
+    post:
+      tags: [control]
+      operationId: resetSettings
+      summary: Вернуть обычную работу; операции и журнал сохраняются
+      security: []
+      responses:
+        '200':
+          description: Режимы после сброса
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Settings' }
+
+  /control/forget-operations:
+    post:
+      tags: [control]
+      operationId: forgetOperations
+      summary: Стереть память об операциях; журнал исполнений сохраняется
+      security: []
+      responses:
+        '204':
+          description: Готово
+
+  /control/executions:
+    get:
+      tags: [control]
+      operationId: listExecutions
+      summary: Журнал фактических исполнений, новые сверху
+      security: []
+      parameters:
+        - name: operationId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        '200':
+          description: Исполнения
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [total, items]
+                properties:
+                  total:
+                    type: integer
+                    format: int64
+                    description: Число исполнений по условию, без ограничения limit
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Execution' }
+
+webhooks:
+  operationMessage:
+    post:
+      tags: [messages]
+      operationId: receiveMessage
+      summary: Сообщение о состоянии, POST {приложение}/exchange/v1/messages
+      security:
+        - externalToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OperationMessage' }
+      responses:
+        '202':
+          description: Сохранено. Повторять не нужно, даже если сообщение не разобрано
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503':
+          description: Не сохранено, повторить позже
+
+components:
+  securitySchemes:
+    appToken:
+      type: http
+      scheme: bearer
+      description: Ключ приложения для вызова внешней системы
+    externalToken:
+      type: http
+      scheme: bearer
+      description: Ключ внешней системы для вызова приложения
+
+  parameters:
+    OperationId:
+      name: operationId
+      in: path
+      required: true
+      description: Постоянный номер операции, его создаёт приложение
+      schema: { type: string, format: uuid }
+
+  responses:
+    Unauthorized:
+      description: Неверный ключ
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    RetryLater:
+      description: Запрос не обработан, повторить позже
+      headers:
+        Retry-After:
+          description: Через сколько секунд повторить
+          schema: { type: integer, minimum: 0 }
+
+  schemas:
+    OperationContent:
+      type: object
+      required: [kind, subject, description]
+      properties:
+        kind: { type: string, enum: [REPAIR, DELIVERY, DOCUMENT_CHECK] }
+        subject: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: string, minLength: 1, maxLength: 4000 }
+        dueDate: { type: [string, 'null'], format: date }
+
+    OperationState:
+      type: object
+      required: [operationId, version, status, occurredAt]
+      properties:
+        operationId: { type: string, format: uuid }
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Растёт при каждом изменении состояния операции
+        status: { type: string, enum: [ACCEPTED, IN_PROGRESS, SUCCEEDED, FAILED] }
+        occurredAt:
+          type: string
+          format: date-time
+          description: Когда операция перешла в это состояние. Для порядка не используется
+        details:
+          type: [string, 'null']
+          maxLength: 2000
+          description: Итог работы или причина неудачи, показывается инициатору
+
+    OperationMessage:
+      allOf:
+        - $ref: '#/components/schemas/OperationState'
+        - type: object
+          required: [messageId]
+          properties:
+            messageId:
+              type: string
+              format: uuid
+              description: Одинаков у повторных доставок одного сообщения
+
+    Problem:
+      type: object
+      required: [status, code, detail]
+      properties:
+        status: { type: integer }
+        code:
+          type: string
+          description: |
+            MALFORMED_REQUEST, UNAUTHORIZED, CONTENT_MISMATCH, OPERATION_NOT_FOUND
+            или код правила, по которому отвергнуто содержание, например DUE_DATE_REQUIRED
+        detail: { type: string }
+
+    Execution:
+      type: object
+      required: [executionId, operationId, attemptId, outcome, executedAt]
+      properties:
+        executionId: { type: integer, format: int64 }
+        operationId: { type: string, format: uuid }
+        attemptId:
+          type: string
+          format: uuid
+          description: Попытка, которая привела к исполнению
+        outcome: { type: string, enum: [SUCCEEDED, FAILED] }
+        executedAt: { type: string, format: date-time }
+
+    Settings:
+      allOf:
+        - $ref: '#/components/schemas/SettingsPatch'
+        - type: object
+          required:
+            - availability
+            - denyAccess
+            - loseResponses
+            - garbleResponses
+            - executionDelayMs
+            - messageDelayMs
+            - dropMessages
+            - messageCopies
+            - reverseMessages
+            - failExecutions
+            - contradictResults
+            - garbleMessages
+            - deduplication
+
+    SettingsPatch:
+      type: object
+      properties:
+        availability: { type: string, enum: [AVAILABLE, UNAVAILABLE, HANGING] }
+        denyAccess: { type: boolean }
+        loseResponses: { type: integer, minimum: 0 }
+        garbleResponses: { type: integer, minimum: 0 }
+        executionDelayMs: { type: integer, minimum: 0 }
+        messageDelayMs: { type: integer, minimum: 0 }
+        dropMessages: { type: boolean }
+        messageCopies: { type: integer, minimum: 1, maximum: 10 }
+        reverseMessages: { type: boolean }
+        failExecutions: { type: integer, minimum: 0 }
+        contradictResults: { type: integer, minimum: 0 }
+        garbleMessages: { type: integer, minimum: 0 }
+        deduplication: { type: boolean }

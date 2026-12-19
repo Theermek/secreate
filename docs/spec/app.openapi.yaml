@@ -1,0 +1,1020 @@
+openapi: 3.1.0
+info:
+  title: API приложения для интерфейса
+  version: 1.0.0
+  description: |
+    Роли описаны в product.md, состояния в states.md.
+    Любой запрос без входа получает 401 UNAUTHENTICATED, запрос чужой роли 403 FORBIDDEN,
+    изменяющий запрос без X-XSRF-TOKEN 403 CSRF. У отдельных операций эти ответы не повторяются.
+servers:
+  - url: http://localhost:8102
+tags:
+  - name: session
+  - name: tasks
+    description: Инициатор
+  - name: report
+    description: Обе роли
+  - name: exchange
+    description: Оператор
+  - name: reconciliation
+    description: Оператор
+security:
+  - session: []
+
+paths:
+  /api/session:
+    get:
+      tags: [session]
+      operationId: getSession
+      summary: Текущий пользователь; выдаёт cookie XSRF-TOKEN, в том числе вместе с 401
+      responses:
+        '200':
+          description: Пользователь
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [session]
+      operationId: login
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Xsrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [login, password]
+              properties:
+                login: { type: string }
+                password: { type: string, format: password }
+      responses:
+        '200':
+          description: Вход выполнен
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401':
+          description: Неверный логин или пароль, BAD_CREDENTIALS
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+    delete:
+      tags: [session]
+      operationId: logout
+      parameters:
+        - $ref: '#/components/parameters/Xsrf'
+      responses:
+        '204':
+          description: Выход выполнен
+
+  /api/tasks:
+    post:
+      tags: [tasks]
+      operationId: createTask
+      summary: Создать задание или исправить отвергнутое
+      parameters:
+        - $ref: '#/components/parameters/Xsrf'
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Ключ формы, уникален в пределах автора
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NewTask' }
+      responses:
+        '201':
+          description: Создано
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskDetails' }
+        '200':
+          description: Уже создано с этим ключом и содержанием
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskDetails' }
+        '400':
+          description: Ошибки заполнения, VALIDATION
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '404':
+          description: Исправляемого задания нет среди своих, NOT_FOUND
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: |
+            KEY_REUSED, ключ использован с другим содержанием;
+            NOT_REJECTED, исправляемое задание не отвергнуто;
+            ALREADY_CORRECTED, у задания уже есть исправление
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+    get:
+      tags: [tasks]
+      operationId: listMyTasks
+      summary: Свои задания; сначала требующие действия, затем новые
+      parameters:
+        - name: state
+          in: query
+          description: Можно указать несколько раз
+          schema:
+            type: array
+            items: { $ref: '#/components/schemas/TaskState' }
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Страница
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageInfo'
+                  - type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/TaskSummary' }
+
+  /api/tasks/{taskId}:
+    get:
+      tags: [tasks]
+      operationId: getMyTask
+      summary: Своё задание; чужое и несуществующее неотличимы
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+      responses:
+        '200':
+          description: Задание
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskDetails' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/report:
+    get:
+      tags: [report]
+      operationId: getReport
+      summary: Задания с полученным результатом; инициатору только свои
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: Первый день, включительно
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          description: Последний день, включительно
+          schema: { type: string, format: date }
+        - name: result
+          in: query
+          description: Ограничивает список, но не итоги
+          schema: { $ref: '#/components/schemas/Result' }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Отчёт
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageInfo'
+                  - type: object
+                    required: [succeeded, failed, underReview, timeZone, items]
+                    properties:
+                      succeeded: { type: integer }
+                      failed: { type: integer }
+                      underReview:
+                        type: integer
+                        description: Сколько из них с нерешённым расхождением
+                      timeZone: { type: string, example: UTC }
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/ReportItem' }
+        '400': { $ref: '#/components/responses/Error' }
+
+  /api/operator/problems/groups:
+    get:
+      tags: [exchange]
+      operationId: listProblemGroups
+      summary: Открытые проблемы по виду и причине, крупные группы сверху
+      responses:
+        '200':
+          description: Группы
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ProblemGroup' }
+
+  /api/operator/problems:
+    get:
+      tags: [exchange]
+      operationId: listProblems
+      summary: Открытые проблемы, старые сверху
+      parameters:
+        - name: kind
+          in: query
+          schema: { $ref: '#/components/schemas/ProblemKind' }
+        - name: cause
+          in: query
+          schema: { $ref: '#/components/schemas/Cause' }
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Страница
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageInfo'
+                  - type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/ProblemListItem' }
+
+  /api/operator/problems/{problemId}/dismiss:
+    post:
+      tags: [exchange]
+      operationId: dismissProblem
+      summary: Снять с контроля; состояние задания не меняется
+      parameters:
+        - $ref: '#/components/parameters/ProblemId'
+        - $ref: '#/components/parameters/Xsrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision, reason]
+              properties:
+                revision: { type: integer, format: int64 }
+                reason: { $ref: '#/components/schemas/Reason' }
+      responses:
+        '200': { $ref: '#/components/responses/Exchange' }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/ActionConflict' }
+
+  /api/operator/problems/{problemId}/resolve:
+    post:
+      tags: [exchange]
+      operationId: resolveConflict
+      summary: Выбрать один из полученных результатов, только для RESULT_CONFLICT
+      parameters:
+        - $ref: '#/components/parameters/ProblemId'
+        - $ref: '#/components/parameters/Xsrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision, messageId, reason]
+              properties:
+                revision: { type: integer, format: int64 }
+                messageId:
+                  type: integer
+                  format: int64
+                  description: id окончательного сообщения из карточки обмена этого задания
+                reason: { $ref: '#/components/schemas/Reason' }
+      responses:
+        '200': { $ref: '#/components/responses/Exchange' }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/ActionConflict' }
+
+  /api/operator/exchanges:
+    get:
+      tags: [exchange]
+      operationId: listExchanges
+      summary: Обмен по всем заданиям, новые сверху
+      parameters:
+        - name: delivery
+          in: query
+          schema: { $ref: '#/components/schemas/Delivery' }
+        - name: result
+          in: query
+          description: NONE означает, что результата ещё нет
+          schema: { type: string, enum: [NONE, SUCCEEDED, FAILED] }
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Страница
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageInfo'
+                  - type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/ExchangeSummary' }
+
+  /api/operator/exchanges/{taskId}:
+    get:
+      tags: [exchange]
+      operationId: getExchange
+      summary: Карточка обмена
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+      responses:
+        '200': { $ref: '#/components/responses/Exchange' }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /api/operator/exchanges/{taskId}/send-now:
+    post:
+      tags: [exchange]
+      operationId: sendNow
+      summary: Ближайшая попытка той же операции без ожидания
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+        - $ref: '#/components/parameters/Xsrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision]
+              properties:
+                revision: { type: integer, format: int64 }
+      responses:
+        '200': { $ref: '#/components/responses/Exchange' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/ActionConflict' }
+
+  /api/operator/exchanges/{taskId}/check-status:
+    post:
+      tags: [exchange]
+      operationId: checkStatus
+      summary: Внеочередной запрос статуса
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+        - $ref: '#/components/parameters/Xsrf'
+      responses:
+        '200': { $ref: '#/components/responses/Exchange' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/ActionConflict' }
+
+  /api/operator/unprocessed-messages:
+    get:
+      tags: [exchange]
+      operationId: listUnprocessedMessages
+      summary: Незакрытые неразобранные сообщения, новые сверху
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Страница
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageInfo'
+                  - type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/UnprocessedMessage' }
+
+  /api/operator/unprocessed-messages/{messageId}/close:
+    post:
+      tags: [exchange]
+      operationId: closeUnprocessedMessage
+      parameters:
+        - name: messageId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+        - $ref: '#/components/parameters/Xsrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { $ref: '#/components/schemas/Reason' }
+      responses:
+        '204':
+          description: Закрыто, запись сохраняется
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409':
+          description: Уже закрыто, STATE_CHANGED
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /api/operator/reconciliations:
+    post:
+      tags: [reconciliation]
+      operationId: startReconciliation
+      parameters:
+        - $ref: '#/components/parameters/Xsrf'
+      responses:
+        '202':
+          description: Запущена
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Reconciliation' }
+        '409':
+          description: Уже идёт другая, RECONCILIATION_RUNNING
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+    get:
+      tags: [reconciliation]
+      operationId: listReconciliations
+      summary: Последние 20 сверок, новые сверху
+      responses:
+        '200':
+          description: Сверки
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Reconciliation' }
+
+  /api/operator/reconciliations/{reconciliationId}:
+    get:
+      tags: [reconciliation]
+      operationId: getReconciliation
+      parameters:
+        - name: reconciliationId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Сверка и страница находок
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageInfo'
+                  - type: object
+                    required: [run, items]
+                    properties:
+                      run: { $ref: '#/components/schemas/Reconciliation' }
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Finding' }
+        '404': { $ref: '#/components/responses/Error' }
+
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: JSESSIONID
+
+  parameters:
+    Xsrf:
+      name: X-XSRF-TOKEN
+      in: header
+      required: true
+      description: Значение cookie XSRF-TOKEN
+      schema: { type: string }
+    TaskId:
+      name: taskId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ProblemId:
+      name: problemId
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    Search:
+      name: q
+      in: query
+      description: Номер задания целиком или часть темы без учёта регистра
+      schema: { type: string, maxLength: 200 }
+    Page:
+      name: page
+      in: query
+      description: С нуля
+      schema: { type: integer, minimum: 0, default: 0 }
+    Size:
+      name: size
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+
+  responses:
+    Error:
+      description: Ошибка, смысл в поле code
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    ActionConflict:
+      description: |
+        STATE_CHANGED, с момента просмотра что-то изменилось;
+        ATTEMPT_IN_PROGRESS, отправка уже идёт;
+        ACTION_NOT_ALLOWED, действие недоступно в этом состоянии.
+        Ничего не изменено, карточку нужно обновить
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Exchange:
+      description: Карточка обмена в текущем состоянии
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ExchangeDetails' }
+
+  schemas:
+    User:
+      type: object
+      required: [login, name, role]
+      properties:
+        login: { type: string }
+        name: { type: string }
+        role: { type: string, enum: [INITIATOR, OPERATOR] }
+
+    Problem:
+      type: object
+      required: [status, code, detail]
+      properties:
+        status: { type: integer }
+        code:
+          type: string
+          enum:
+            - UNAUTHENTICATED
+            - BAD_CREDENTIALS
+            - FORBIDDEN
+            - CSRF
+            - NOT_FOUND
+            - VALIDATION
+            - KEY_REUSED
+            - NOT_REJECTED
+            - ALREADY_CORRECTED
+            - STATE_CHANGED
+            - ATTEMPT_IN_PROGRESS
+            - ACTION_NOT_ALLOWED
+            - RECONCILIATION_RUNNING
+            - INTERNAL
+        detail: { type: string, description: Текст для пользователя }
+        fields:
+          type: array
+          description: Только для VALIDATION
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field: { type: string }
+              message: { type: string }
+
+    PageInfo:
+      type: object
+      required: [page, size, total]
+      properties:
+        page: { type: integer }
+        size: { type: integer }
+        total: { type: integer }
+
+    Reason:
+      type: string
+      minLength: 1
+      maxLength: 1000
+      description: Не может состоять из одних пробелов
+
+    TaskKind: { type: string, enum: [REPAIR, DELIVERY, DOCUMENT_CHECK] }
+    Result: { type: string, enum: [SUCCEEDED, FAILED] }
+    Delivery: { type: string, enum: [QUEUED, CONFIRMED, REJECTED, STOPPED] }
+    ExternalStatus: { type: string, enum: [ACCEPTED, IN_PROGRESS, SUCCEEDED, FAILED] }
+    TaskState:
+      type: string
+      description: |
+        SENDING Отправляем, IN_PROGRESS В работе, CLARIFYING Уточняем результат,
+        ACTION_REQUIRED Нужно ваше действие, REPLACED Заменено, DONE Выполнено,
+        FAILED Не выполнено
+      enum: [SENDING, IN_PROGRESS, CLARIFYING, ACTION_REQUIRED, REPLACED, DONE, FAILED]
+
+    ProblemKind:
+      type: string
+      enum:
+        - DELIVERY_DELAYED
+        - DELIVERY_STOPPED
+        - RESULT_OVERDUE
+        - OPERATION_LOST
+        - RESULT_CONFLICT
+        - UNEXPECTED_MESSAGE
+
+    Cause:
+      type: string
+      description: |
+        Причина последней неудачи, по ней группируются проблемы.
+        NONE для проблем, у которых причина совпадает с видом
+      enum:
+        - CONNECTION_FAILED
+        - TIMEOUT
+        - UNAVAILABLE
+        - SERVER_ERROR
+        - UNREADABLE_RESPONSE
+        - ACCESS_DENIED
+        - CONTRACT_VIOLATION
+        - NONE
+
+    TaskContent:
+      type: object
+      required: [kind, subject, description]
+      properties:
+        kind: { $ref: '#/components/schemas/TaskKind' }
+        subject: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: string, minLength: 1, maxLength: 4000 }
+        dueDate: { type: [string, 'null'], format: date }
+
+    NewTask:
+      allOf:
+        - $ref: '#/components/schemas/TaskContent'
+        - type: object
+          properties:
+            correctsTaskId:
+              type: [string, 'null']
+              format: uuid
+              description: Отвергнутое задание, которое исправляет это
+
+    TaskLink:
+      type: object
+      required: [id, number]
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: integer, format: int64 }
+
+    TaskSummary:
+      type: object
+      required: [id, number, kind, subject, state, underReview, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: integer, format: int64 }
+        kind: { $ref: '#/components/schemas/TaskKind' }
+        subject: { type: string }
+        state: { $ref: '#/components/schemas/TaskState' }
+        underReview: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    TaskDetails:
+      allOf:
+        - $ref: '#/components/schemas/TaskSummary'
+        - type: object
+          required: [content, actionRequired, delayed, explanation, canCorrect, events]
+          properties:
+            content: { $ref: '#/components/schemas/TaskContent' }
+            actionRequired: { type: boolean }
+            delayed:
+              type: boolean
+              description: Доставка задерживается или остановлена
+            explanation:
+              type: string
+              description: Пояснение обычными словами, в том числе причина отказа
+            resultDetails:
+              type: [string, 'null']
+              description: Что сообщила внешняя система о результате
+            resultAt: { type: [string, 'null'], format: date-time }
+            canCorrect: { type: boolean }
+            corrects:
+              anyOf:
+                - $ref: '#/components/schemas/TaskLink'
+                - type: 'null'
+            correctedBy:
+              anyOf:
+                - $ref: '#/components/schemas/TaskLink'
+                - type: 'null'
+            events:
+              type: array
+              description: Старые сверху
+              items:
+                type: object
+                required: [at, type, text]
+                properties:
+                  at: { type: string, format: date-time }
+                  type:
+                    type: string
+                    enum:
+                      - CREATED
+                      - DELAYED
+                      - CONFIRMED
+                      - REJECTED
+                      - CLARIFYING
+                      - SUCCEEDED
+                      - FAILED
+                      - REPLACED
+                      - RESULT_CHANGED
+                  text: { type: string }
+
+    ReportItem:
+      type: object
+      required: [taskId, number, subject, kind, author, result, resultAt, underReview]
+      properties:
+        taskId: { type: string, format: uuid }
+        number: { type: integer, format: int64 }
+        subject: { type: string }
+        kind: { $ref: '#/components/schemas/TaskKind' }
+        author: { type: string }
+        result: { $ref: '#/components/schemas/Result' }
+        resultAt: { type: string, format: date-time }
+        underReview: { type: boolean }
+
+    ProblemGroup:
+      type: object
+      required: [kind, cause, count, oldestOpenedAt]
+      properties:
+        kind: { $ref: '#/components/schemas/ProblemKind' }
+        cause: { $ref: '#/components/schemas/Cause' }
+        count: { type: integer }
+        oldestOpenedAt: { type: string, format: date-time }
+
+    TaskProblem:
+      type: object
+      required: [id, kind, cause, status, openedAt]
+      properties:
+        id: { type: integer, format: int64 }
+        kind: { $ref: '#/components/schemas/ProblemKind' }
+        cause: { $ref: '#/components/schemas/Cause' }
+        status: { type: string, enum: [OPEN, DISMISSED, RESOLVED] }
+        openedAt: { type: string, format: date-time }
+        dismissal:
+          description: Сохраняется и после закрытия проблемы
+          anyOf:
+            - type: object
+              required: [by, at, reason, known]
+              properties:
+                by: { type: string }
+                at: { type: string, format: date-time }
+                reason: { type: string }
+                known:
+                  type: object
+                  description: Что было известно в момент решения
+                  required: [delivery]
+                  properties:
+                    delivery: { $ref: '#/components/schemas/Delivery' }
+                    result:
+                      anyOf:
+                        - $ref: '#/components/schemas/Result'
+                        - type: 'null'
+                    lastError: { type: [string, 'null'] }
+                    externalStatus:
+                      anyOf:
+                        - $ref: '#/components/schemas/ExternalStatus'
+                        - type: 'null'
+                    externalStatusAt: { type: [string, 'null'], format: date-time }
+            - type: 'null'
+        resolvedAt: { type: [string, 'null'], format: date-time }
+
+    ProblemListItem:
+      allOf:
+        - $ref: '#/components/schemas/TaskProblem'
+        - type: object
+          required: [task, subject]
+          properties:
+            task: { $ref: '#/components/schemas/TaskLink' }
+            subject: { type: string }
+
+    ExchangeSummary:
+      type: object
+      required: [id, number, subject, author, delivery, result, openProblems, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: integer, format: int64 }
+        subject: { type: string }
+        author: { type: string }
+        delivery: { $ref: '#/components/schemas/Delivery' }
+        result:
+          anyOf:
+            - $ref: '#/components/schemas/Result'
+            - type: 'null'
+        openProblems:
+          type: array
+          items: { $ref: '#/components/schemas/ProblemKind' }
+        createdAt: { type: string, format: date-time }
+
+    ExchangeDetails:
+      allOf:
+        - $ref: '#/components/schemas/ExchangeSummary'
+        - type: object
+          required:
+            - revision
+            - operationId
+            - content
+            - appliedVersion
+            - attemptInProgress
+            - allowedActions
+            - external
+            - differences
+            - problems
+            - attempts
+            - attemptsTotal
+            - messages
+            - history
+          properties:
+            revision: { type: integer, format: int64 }
+            operationId: { type: string, format: uuid }
+            content: { $ref: '#/components/schemas/TaskContent' }
+            rejectionReason: { type: [string, 'null'] }
+            corrects:
+              anyOf:
+                - $ref: '#/components/schemas/TaskLink'
+                - type: 'null'
+            correctedBy:
+              anyOf:
+                - $ref: '#/components/schemas/TaskLink'
+                - type: 'null'
+            appliedVersion:
+              type: integer
+              format: int64
+              description: 0, если сообщений ещё не было
+            resultMessageId:
+              type: [integer, 'null']
+              format: int64
+              description: Сообщение, на котором основан результат
+            attemptInProgress: { type: boolean }
+            nextAttemptAt: { type: [string, 'null'], format: date-time }
+            nextCheckAt: { type: [string, 'null'], format: date-time }
+            allowedActions:
+              type: array
+              items:
+                type: string
+                enum: [SEND_NOW, CHECK_STATUS, DISMISS, RESOLVE_CONFLICT]
+            external:
+              description: Последний ответ на запрос статуса или сверку
+              type: object
+              required: [outcome]
+              properties:
+                outcome:
+                  type: string
+                  description: NEVER_ASKED, если запросов ещё не было
+                  enum: [NEVER_ASKED, FOUND, NOT_FOUND, ERROR]
+                askedAt: { type: [string, 'null'], format: date-time }
+                status:
+                  anyOf:
+                    - $ref: '#/components/schemas/ExternalStatus'
+                    - type: 'null'
+                version: { type: [integer, 'null'], format: int64 }
+                occurredAt: { type: [string, 'null'], format: date-time }
+                details: { type: [string, 'null'] }
+                error: { type: [string, 'null'] }
+            differences:
+              type: array
+              description: Чем ответ внешней системы отличается от наших сведений, обычными словами
+              items: { type: string }
+            problems:
+              type: array
+              description: Все, новые сверху
+              items: { $ref: '#/components/schemas/TaskProblem' }
+            attempts:
+              type: array
+              description: Последние 50, новые сверху
+              items: { $ref: '#/components/schemas/Attempt' }
+            attemptsTotal: { type: integer }
+            messages:
+              type: array
+              description: |
+                Последние 50, новые сверху. Окончательные сообщения с пометкой APPLIED
+                или CONFLICT присутствуют всегда
+              items: { $ref: '#/components/schemas/ExternalMessage' }
+            history:
+              type: array
+              description: Последние 200 записей, новые сверху
+              items: { $ref: '#/components/schemas/HistoryEntry' }
+
+    Attempt:
+      type: object
+      required: [id, startedAt, initiatedBy]
+      properties:
+        id: { type: string, format: uuid, description: Значение Attempt-Id }
+        startedAt: { type: string, format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
+        initiatedBy:
+          type: string
+          description: Логин оператора или AUTO
+        outcome:
+          type: [string, 'null']
+          description: null, пока попытка идёт
+          enum:
+            - CONFIRMED
+            - REJECTED
+            - NOT_DELIVERED
+            - UNKNOWN
+            - UNREADABLE
+            - STOPPED
+            - null
+        httpStatus: { type: [integer, 'null'] }
+        error: { type: [string, 'null'] }
+
+    ExternalMessage:
+      type: object
+      required: [id, source, receivedAt, version, status, occurredAt, disposition]
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: Номер записи у нас, им выбирают результат
+        source: { type: string, enum: [MESSAGE, SUBMIT_RESPONSE, STATUS_CHECK, RECONCILIATION] }
+        receivedAt: { type: string, format: date-time }
+        version: { type: integer, format: int64 }
+        status: { $ref: '#/components/schemas/ExternalStatus' }
+        occurredAt: { type: string, format: date-time }
+        details: { type: [string, 'null'] }
+        disposition: { type: string, enum: [APPLIED, DUPLICATE, STALE, CONFLICT] }
+
+    HistoryEntry:
+      type: object
+      required: [at, actor, type, text]
+      properties:
+        at: { type: string, format: date-time }
+        actor:
+          type: string
+          description: Логин пользователя, AUTO или EXTERNAL
+        type:
+          type: string
+          enum:
+            - TASK_CREATED
+            - ATTEMPT_FINISHED
+            - MESSAGE_RECEIVED
+            - STATUS_CHECKED
+            - DELIVERY_CHANGED
+            - RESULT_CHANGED
+            - PROBLEM_OPENED
+            - PROBLEM_DISMISSED
+            - PROBLEM_RESOLVED
+            - SEND_REQUESTED
+            - CHECK_REQUESTED
+            - CORRECTION_CREATED
+        text: { type: string }
+        reason: { type: [string, 'null'] }
+        attemptId: { type: [string, 'null'], format: uuid }
+        messageId: { type: [integer, 'null'], format: int64 }
+
+    UnprocessedMessage:
+      type: object
+      required: [id, receivedAt, problem, body]
+      properties:
+        id: { type: integer, format: int64 }
+        receivedAt: { type: string, format: date-time }
+        problem: { type: string, enum: [UNREADABLE, UNKNOWN_OPERATION, TOO_LARGE] }
+        error: { type: [string, 'null'] }
+        body:
+          type: string
+          description: Исходный текст, выводить только как текст
+
+    Reconciliation:
+      type: object
+      required: [id, status, startedBy, startedAt, compared, counts]
+      properties:
+        id: { type: integer, format: int64 }
+        status: { type: string, enum: [RUNNING, COMPLETED, FAILED] }
+        startedBy: { type: string }
+        startedAt: { type: string, format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
+        compared: { type: integer, description: Сколько операций внешней системы просмотрено }
+        error: { type: [string, 'null'] }
+        counts:
+          type: object
+          required: [updated, conflict, missingExternally, unknownToUs]
+          properties:
+            updated: { type: integer }
+            conflict: { type: integer }
+            missingExternally: { type: integer }
+            unknownToUs: { type: integer }
+
+    Finding:
+      type: object
+      required: [type, operationId, text]
+      properties:
+        type:
+          type: string
+          enum: [UPDATED, CONFLICT, MISSING_EXTERNALLY, UNKNOWN_TO_US]
+        operationId: { type: string, format: uuid }
+        task:
+          description: null для UNKNOWN_TO_US
+          anyOf:
+            - $ref: '#/components/schemas/TaskLink'
+            - type: 'null'
+        text: { type: string }
