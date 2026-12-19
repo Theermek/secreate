@@ -184,6 +184,127 @@ class BuildTest(TempCase):
                          (SID, "test", "ended", "d"))
         self.assertEqual(found[SID]["tokens"]["output"], 15)
 
+    def subagent(self, agent_id, *rows):
+        """Журнал сабагента в настоящей форме: сначала идут копии прошлых
+        сообщений пользователя из родительской сессии с исходным временем."""
+        inherited = [
+            {"type": "attachment", "timestamp": at, "isSidechain": True, "agentId": agent_id,
+             "attachment": {"type": "queued_command", "origin": {"kind": "unclassified"}}}
+            for at in ("2025-12-31T23:00:00.000Z", "2025-12-31T23:30:00.000Z")]
+        path = self.slug / SID / "subagents" / f"agent-{agent_id}.jsonl"
+        write_jsonl(path, [*inherited, *rows])
+
+    def test_subagent_time_ignores_messages_inherited_from_parent(self):
+        self.transcript()
+        for agent_id, start, end in (("one", "00:01:00", "00:01:20"),
+                                     ("two", "00:02:00", "00:02:05")):
+            self.subagent(agent_id,
+                          {"type": "user", "timestamp": f"2026-01-01T{start}.000Z",
+                           "message": {"content": "do"}},
+                          assistant(agent_id, f"2026-01-01T{end}.000Z", 1))
+        _, found = self.build()
+        for agent_id, start, seconds in (("one", "00:01:00", 20), ("two", "00:02:00", 5)):
+            agent = found[agent_id]
+            self.assertEqual(agent["started_at"],
+                             sessions.local_time(f"2026-01-01T{start}.000Z"))
+            self.assertEqual(agent["active_ms"], seconds * 1000)
+            self.assertEqual(agent["human_actions"], [])
+
+    def test_resumed_subagent_has_runs_without_idle_time(self):
+        self.transcript()
+        self.subagent("abc",
+                      {"type": "user", "timestamp": "2026-01-01T00:01:00.000Z",
+                       "message": {"content": "do"}},
+                      assistant("c1", "2026-01-01T00:05:10.000Z", 1))
+        events = [("SubagentStart", "00:01:00"), ("SubagentStop", "00:01:30"),
+                  ("SubagentStart", "00:05:00"), ("SubagentStop", "00:05:10")]
+        self.register(SID, *({"ts": f"2026-01-01T{at}.000+00:00", "event": event,
+                              "agent_id": "abc", "agent_type": "x"} for event, at in events))
+        registry, found = self.build()
+        self.assertEqual(len(found["abc"]["runs"]), 2)
+        self.assertEqual(found["abc"]["active_ms"], 40_000)
+        self.assertEqual(found["abc"]["status"], "ended")
+        self.assertEqual(registry["problems"]["time_conflicts"], [])
+
+    def agent_with_events(self, *events, hooks_from="00:00:00"):
+        """В журнале два отрезка: 01:00–01:30 и 05:00–05:10. События задаёт тест."""
+        self.transcript()
+        self.subagent("abc", *(
+            row for number, (start, end) in enumerate((("01:00", "01:30"), ("05:00", "05:10")))
+            for row in ({"type": "user", "timestamp": f"2026-01-01T00:{start}.000Z",
+                         "message": {"content": "do"}},
+                        assistant(f"c{number}", f"2026-01-01T00:{end}.000Z", 1))))
+        rows = [{"ts": f"2026-01-01T{hooks_from}.000+00:00", "event": "Stop"}]
+        rows += [{"ts": f"2026-01-01T{at}.000+00:00", "event": f"Subagent{kind}",
+                  "agent_id": "abc", "agent_type": "x"} for kind, at in events]
+        self.register(SID, *rows)
+        registry, found = self.build()
+        return found["abc"], registry["problems"]["time_conflicts"]
+
+    def test_subagent_still_running_after_resume_has_no_end(self):
+        agent, conflicts = self.agent_with_events(
+            ("Start", "00:01:00"), ("Stop", "00:01:30"), ("Start", "00:05:00"))
+        self.assertEqual((agent["status"], agent["ended_at"], agent["active_ms"], conflicts),
+                         ("unknown", None, None, []))
+
+    def test_missing_hook_event_is_restored_from_journal(self):
+        # Второй случай настоящий: Claude Code продолжает сабагента без Start.
+        for events in ((("Start", "00:01:00"), ("Start", "00:05:00"), ("Stop", "00:05:10")),
+                       (("Start", "00:01:00"), ("Stop", "00:01:30"), ("Stop", "00:05:10"))):
+            agent, conflicts = self.agent_with_events(*events)
+            self.assertEqual((len(agent["runs"]), agent["active_ms"], conflicts),
+                             (2, 40_000, []), events)
+
+    def test_boundary_missing_everywhere_is_reported_not_guessed(self):
+        agent, conflicts = self.agent_with_events(
+            ("Start", "00:01:00"), ("Start", "00:01:20"), ("Stop", "00:05:10"))
+        self.assertEqual((agent["active_ms"], conflicts), (None, ["abc"]))
+
+    def test_subagent_started_before_hooks_keeps_first_run(self):
+        agent, conflicts = self.agent_with_events(
+            ("Start", "00:05:00"), ("Stop", "00:05:10"), hooks_from="00:04:00")
+        self.assertEqual((len(agent["runs"]), agent["active_ms"], conflicts), (2, 40_000, []))
+        agent, conflicts = self.agent_with_events(("Stop", "00:05:10"), hooks_from="00:04:00")
+        self.assertEqual((agent["active_ms"], conflicts), (250_000, []))
+
+    def test_parent_set_by_hand_may_start_later(self):
+        self.transcript()
+        later = self.slug / f"{OTHER}.jsonl"
+        write_jsonl(later, [assistant("z", "2026-02-01T00:00:00.000Z", 1)])
+        self.subagent("abc", assistant("c1", "2026-01-01T00:00:06.000Z", 1))
+        write_jsonl(self.data / "notes.jsonl", [{"session_id": SID, "parent": OTHER},
+                                                {"session_id": "abc", "parent": OTHER}])
+        self.assertEqual(self.build()[0]["problems"]["time_conflicts"], [])
+        write_jsonl(self.data / "notes.jsonl", [{"session_id": "abc", "parent": "missing"}])
+        self.assertEqual(self.build()[1]["abc"]["parent_id"], "missing")
+
+    def test_subagent_continued_without_start_is_not_finished(self):
+        agent, conflicts = self.agent_with_events(("Start", "00:01:00"), ("Stop", "00:01:30"))
+        self.assertEqual((agent["status"], len(agent["runs"]), agent["active_ms"], conflicts),
+                         ("unknown", 2, None, []))
+
+    def test_subagent_start_as_first_hook_event_is_one_run(self):
+        self.transcript()
+        self.subagent("abc", assistant("c1", "2026-01-01T00:01:00.000Z", 1),
+                      assistant("c2", "2026-01-01T00:01:10.000Z", 1))
+        self.register(SID, *({"ts": f"2026-01-01T00:{at}+00:00", "event": event,
+                              "agent_id": "abc", "agent_type": "x"}
+                             for event, at in (("SubagentStart", "01:00.050"),
+                                               ("SubagentStop", "01:10.050"))))
+        registry, found = self.build()
+        self.assertEqual((found["abc"]["active_ms"], registry["problems"]["time_conflicts"]),
+                         (10_000, []))
+
+    def test_journal_time_that_contradicts_hooks_is_reported(self):
+        self.transcript()
+        self.subagent("abc", assistant("c1", "2026-01-01T00:01:00.000Z", 1))
+        self.register(SID, {"ts": "2026-01-01T00:00:00.000+00:00", "event": "SessionStart"},
+                      {"ts": "2026-01-01T00:12:00.000+00:00", "event": "SubagentStart",
+                       "agent_id": "abc", "agent_type": "x"})
+        registry, found = self.build()
+        self.assertEqual(registry["problems"]["time_conflicts"], ["abc"])
+        self.assertEqual(found["abc"]["status"], "unknown")
+
     def test_every_kind_of_human_action_is_counted(self):
         def call(tool_id, name):
             return {"type": "assistant", "message": {"id": tool_id, "content": [
@@ -254,11 +375,14 @@ class BuildTest(TempCase):
 
     def test_note_overrides_labels(self):
         self.transcript()
+        self.transcript(OTHER)
         self.data.mkdir()
         (self.data / "registry.json").write_text(json.dumps(self.build()[0]))
         with mock.patch.dict(os.environ, {"SECREATE_SESSIONS_DIR": str(self.data)}):
             sessions.main(["note", SID[:8], "--task", "2", "--outcome", "done",
-                           "--parent", OTHER])
+                           "--parent", OTHER[:8]])
+            with self.assertRaises(SystemExit):
+                sessions.main(["note", SID, "--parent", "typo"])
         session = self.build()[1][SID]
         self.assertEqual((session["task"], session["outcome"], session["parent_id"]),
                          ("2", "done", OTHER))
