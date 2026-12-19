@@ -105,10 +105,19 @@ check() {
     ./mvnw -B -q spotless:check test
 }
 
+# Контракты — граница между параллельными треками. Образ закреплён хешем,
+# видит только каталог спецификации и работает без сети.
+contracts() {
+    docker run --rm --network none -e REDOCLY_TELEMETRY=off -v "$PWD/docs/spec:/spec:ro" \
+        redocly/cli:2.97.0@sha256:d224c3306b0d77d6e5ad904508a2218c3bf968fb9690a43d9946bd27a30efd1c \
+        lint external.openapi.yaml app.openapi.yaml --extends=spec
+}
+
 verify() {
     require_space
     toolchain
     check_rest
+    contracts
     ./mvnw -B -q spotless:check verify
     smoke
     echo "Полная проверка пройдена."
