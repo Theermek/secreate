@@ -293,7 +293,7 @@ class DropBranchTest(DevCase):
 FAKE_GH_MERGE = """#!/bin/sh
 echo "$*" >>"$FAKE_LOG"
 case "$*" in
-    *headRefOid*) git rev-parse origin/topic ;;
+    *headRefOid*) echo "${FAKE_HEAD:-$(git rev-parse origin/topic)}" ;;
     *baseRefName*) echo "${FAKE_BASE:-main}" ;;
     *title*) echo "feat: a" ;;
     "pr checks"*) exit "${FAKE_CI:-0}" ;;
@@ -347,8 +347,8 @@ class MergePolicyTest(DevCase):
     def test_track_code_with_journal_is_merged(self):
         self.write("app/src/main/java/One.java", "class One { int a; }\n")
         self.write("app/src/test/java/TwoTest.java", "@Test\nvoid b() { fail(); }\n")
-        # Переставленные строки ничего не ослабляют.
-        self.write(WEB_TEST, "test('b', () => {});\ntest('a', () => {\n  expect(1).toBe(1);\n});\n")
+        self.write(WEB_TEST, "import { b } from './b';\n" + (self.repo / WEB_TEST).read_text()
+                   + "test('b', () => {\n  expect(b).toBe(1);\n});\n")
         result = self.merge()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.merged())
@@ -380,22 +380,43 @@ class MergePolicyTest(DevCase):
     def test_skipped_tests_wait(self):
         self.write(JAVA_TEST, '@Disabled("потом")\n' + (self.repo / JAVA_TEST).read_text())
         self.write(WEB_TEST, "test.skip('a', () => {\n  expect(1).toBe(1);\n});\n")
-        self.refused("тест пропущен: @Disabled", "тест пропущен: test.skip")
+        self.refused("ослаблен: @Disabled", "ослаблен: test.skip")
 
     def test_removed_or_softened_expectation_waits(self):
         self.write(JAVA_TEST, "@Test\nvoid a() {\n    assertThat(x).isPositive();\n}\n")
-        self.write(WEB_TEST, "const a = 1;\n")
-        self.refused("изменено: assertThat(x).isEqualTo(1);", "изменено: test('a'")
+        self.refused("изменено: assertThat(x).isEqualTo(1);")
+
+    def test_replacing_a_test_with_a_similar_one_waits(self):
+        # Все строки, кроме имени, остались в файле.
+        self.write(JAVA_TEST, "@Test\nvoid b() {\n    assertThat(x).isEqualTo(1);\n}\n")
+        self.refused("изменено: void a() {")
+
+    def test_longer_limit_and_new_image_wait(self):
+        self.write(WEB_TEST, "test('a', () => {\n  expect(1).toBe(1);\n}, 20000);\n")
+        self.write("app/src/test/java/Db.java", 'new PostgreSQLContainer("postgres:1");\n')
+        self.refused("срок или число повторов: }, 20000);", "образ в тесте: new PostgreSQL")
 
     def test_missing_journal_red_ci_and_other_base_wait(self):
-        self.git("add", "-A")
-        self.git("rm", "-q", "-f", "docs/merges/core.md")
-        self.write("app/src/main/java/One.java", "class One { int a; }\n")
-        self.refused("нет записи в docs/merges")
+        self.write("docs/merges/core.md", "## PR 12\n")
+        self.refused("нет новой записи «## PR 1»")
         self.write("docs/merges/core.md", "## PR 1\n")
         self.refused("CI не зелёные", FAKE_CI="8")
         self.write("README.md", "x\n")
         self.refused("нацелен на other", FAKE_BASE="other")
+
+    def test_failed_check_is_not_a_permission(self):
+        self.refused("проверка не выполнилась", FAKE_HEAD="0" * 40)
+        (self.tmp / "bin/gh").write_text('#!/bin/sh\necho "$*" >>"$FAKE_LOG"\nexit 4\n')
+        self.write("README.md", "x\n")
+        self.refused()
+
+    def test_missing_rules_in_main_are_not_a_permission(self):
+        self.git("switch", "-q", "main")
+        self.git("rm", "-q", "tools/merge_policy.py")
+        self.git("commit", "-q", "-m", "chore: no rules")
+        self.git("push", "-q", "origin", "main")
+        self.git("switch", "-q", "topic")
+        self.refused("merge_policy.py")
 
     def test_approved_merge_skips_the_policy(self):
         self.write("CLAUDE.md", "x\n")

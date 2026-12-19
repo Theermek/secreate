@@ -377,18 +377,23 @@ ci() {
 # ревью без открытых замечаний и соответствие плану.
 merge() {
     pr=${1:?укажите номер PR}
-    git fetch -q origin
     head=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)
     base=$(gh pr view "$pr" --json baseRefName --jq .baseRefName)
     [ "$base" = main ] || { echo "PR $pr нацелен на $base, а не на main." >&2; exit 1; }
+    git fetch -q origin
     # Правила берутся из main, чтобы ветка не могла смягчить их для самой себя.
-    # Файла нет там только до вливания PR, который его добавил.
-    policy=$(git show origin/main:tools/merge_policy.py 2>/dev/null || cat tools/merge_policy.py)
-    if ! python3 -c "$policy" origin/main "$head"; then
-        echo "PR $pr не влит: он ждёт пользователя (решение 029)." >&2
-        echo "После его «принимаю»: ./dev merge-approved $pr" >&2
-        exit 1
-    fi
+    policy=$(git show origin/main:tools/merge_policy.py)
+    [ -n "$policy" ] || { echo "Правила вливания в main пусты." >&2; exit 1; }
+    result=0
+    python3 -c "$policy" origin/main "$head" "$pr" || result=$?
+    case $result in
+        0) ;;
+        3)
+            echo "PR $pr не влит: он ждёт пользователя (решение 029)." >&2
+            echo "После его «принимаю»: ./dev merge-approved $pr" >&2
+            exit 1 ;;
+        *) echo "PR $pr не влит: проверка не выполнилась, причина выше." >&2; exit 1 ;;
+    esac
     if ! gh pr checks "$pr" --required >/dev/null; then
         echo "PR $pr не влит: обязательные проверки CI не зелёные." >&2
         exit 1
@@ -399,8 +404,8 @@ merge() {
 # Запускается только после явного «принимаю» по этому PR.
 merge_approved() {
     pr=${1:?укажите номер PR}
-    git fetch -q origin
     head=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)
+    git fetch -q origin
     merge_head
 }
 
