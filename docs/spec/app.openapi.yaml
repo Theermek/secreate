@@ -111,8 +111,8 @@ paths:
         '409':
           description: |
             KEY_REUSED, ключ использован с другим содержанием, созданное задание в поле task;
-            NOT_REJECTED, исправляемое задание не отвергнуто;
-            ALREADY_CORRECTED, у задания уже есть исправление
+            NOT_CORRECTABLE, прежнее задание не отвергнуто и не признано потерянным;
+            ALREADY_CORRECTED, у задания уже есть новое связанное
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -300,6 +300,30 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/ActionConflict' }
 
+  /api/operator/problems/{problemId}/declare-lost:
+    post:
+      tags: [exchange]
+      operationId: declareLost
+      summary: Признать операцию потерянной, только для OPERATION_LOST; результат не появляется
+      parameters:
+        - $ref: '#/components/parameters/ProblemId'
+        - $ref: '#/components/parameters/Xsrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision, reason]
+              properties:
+                revision: { type: integer, format: int64 }
+                reason: { $ref: '#/components/schemas/Reason' }
+      responses:
+        '200': { $ref: '#/components/responses/Exchange' }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/ActionConflict' }
+
   /api/operator/exchanges:
     get:
       tags: [exchange]
@@ -330,34 +354,6 @@ paths:
                       items:
                         type: array
                         items: { $ref: '#/components/schemas/ExchangeSummary' }
-
-  /api/operator/exchanges/resume-stopped:
-    post:
-      tags: [exchange]
-      operationId: resumeStopped
-      summary: Возобновить все остановленные отправки с этой причиной
-      parameters:
-        - $ref: '#/components/parameters/Xsrf'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [cause]
-              properties:
-                cause: { $ref: '#/components/schemas/Cause' }
-      responses:
-        '200':
-          description: Сколько заданий возвращено в очередь; повторный вызов даёт 0
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [resumed]
-                properties:
-                  resumed: { type: integer }
-        '400': { $ref: '#/components/responses/Error' }
 
   /api/operator/exchanges/{taskId}:
     get:
@@ -604,7 +600,7 @@ components:
             - NOT_FOUND
             - VALIDATION
             - KEY_REUSED
-            - NOT_REJECTED
+            - NOT_CORRECTABLE
             - ALREADY_CORRECTED
             - STATE_CHANGED
             - ATTEMPT_IN_PROGRESS
@@ -641,7 +637,7 @@ components:
 
     TaskKind: { type: string, enum: [REPAIR, DELIVERY, DOCUMENT_CHECK] }
     Result: { type: string, enum: [SUCCEEDED, FAILED] }
-    Delivery: { type: string, enum: [QUEUED, CONFIRMED, REJECTED, STOPPED] }
+    Delivery: { type: string, enum: [QUEUED, CONFIRMED, REJECTED, STOPPED, LOST] }
     ExternalStatus: { type: string, enum: [ACCEPTED, IN_PROGRESS, SUCCEEDED, FAILED] }
     TaskState:
       type: string
@@ -693,7 +689,7 @@ components:
             correctsTaskId:
               type: [string, 'null']
               format: uuid
-              description: Отвергнутое задание, которое исправляет это
+              description: Отвергнутое или потерянное задание, вместо которого создаётся это
 
     TaskLink:
       type: object
@@ -744,7 +740,13 @@ components:
               type: [string, 'null']
               description: Что сообщила внешняя система о результате
             resultAt: { type: [string, 'null'], format: date-time }
-            canCorrect: { type: boolean }
+            canCorrect:
+              type: boolean
+              description: Можно создать новое связанное задание
+            correctionReason:
+              description: Почему нужно действие, от этого зависит надпись на кнопке
+              type: [string, 'null']
+              enum: [REJECTED, LOST, null]
             corrects:
               anyOf:
                 - $ref: '#/components/schemas/TaskLink'
@@ -768,6 +770,7 @@ components:
                       - DELAYED
                       - CONFIRMED
                       - REJECTED
+                      - LOST
                       - CLARIFYING
                       - SUCCEEDED
                       - FAILED
@@ -808,7 +811,7 @@ components:
         allowedActions:
           type: array
           description: Действия над этой проблемой
-          items: { type: string, enum: [DISMISS, RESOLVE_CONFLICT] }
+          items: { type: string, enum: [DISMISS, RESOLVE_CONFLICT, DECLARE_LOST] }
         openedAt: { type: string, format: date-time }
         dismissal:
           description: Сохраняется и после закрытия проблемы
@@ -1015,6 +1018,7 @@ components:
             - PROBLEM_OPENED
             - PROBLEM_DISMISSED
             - PROBLEM_RESOLVED
+            - OPERATION_DECLARED_LOST
             - SEND_REQUESTED
             - CHECK_REQUESTED
             - CORRECTION_CREATED
