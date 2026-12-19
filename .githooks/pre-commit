@@ -19,6 +19,18 @@ else
     echo "Предупреждение: gitleaks не установлен, секреты не проверены." >&2
 fi
 
+# Проверки читают файлы с диска, а в коммит идёт индекс. Если они расходятся,
+# проверено было бы не то, что коммитится.
+staged=$(mktemp)
+git diff --cached --name-only >"$staged"
+partial=$(git diff --name-only | grep -Fx -f "$staged" || true)
+rm -f "$staged"
+if [ -n "$partial" ]; then
+    echo "Коммит остановлен: файлы изменены после git add, добавьте их ещё раз:" >&2
+    echo "$partial" >&2
+    exit 1
+fi
+
 # git передаёт хуку свои переменные, в worktree среди них GIT_DIR.
 # Тесты создают собственные репозитории, и эти переменные им мешают.
 unset $(git rev-parse --local-env-vars)

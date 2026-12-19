@@ -7,6 +7,8 @@ usage() {
     cat <<'TEXT'
 ./dev setup        включить git-хуки после клонирования
 ./dev check        линтеры и быстрые тесты
+./dev fix          исправить форматирование
+./dev verify       всё, включая тесты с БД и запуск стенда, нужен Docker
 ./dev commits      проверить историю: формат, трейлеры, личная почта
 ./dev ci [коммит]  дождаться CI отправленного коммита, по умолчанию HEAD
 ./dev merge <PR>   влить принятый PR и проверить историю main
@@ -34,12 +36,108 @@ setup() {
     esac
 }
 
-check() {
-    for script in dev .githooks/* tools/*.sh; do
+# Находит JDK и Node нужных версий. Git-хук работает без профиля оболочки,
+# поэтому полагаться на JAVA_HOME и активную версию nvm нельзя.
+toolchain() {
+    jdk=$(sed -n 's:.*<java.version>\(.*\)</java.version>.*:\1:p' pom.xml)
+    found=
+    for home in "${JAVA_HOME:-}" \
+        "$(/usr/libexec/java_home -v "$jdk" 2>/dev/null || true)" \
+        "/opt/homebrew/opt/openjdk@$jdk/libexec/openjdk.jdk/Contents/Home" \
+        "/usr/local/opt/openjdk@$jdk/libexec/openjdk.jdk/Contents/Home" \
+        /usr/lib/jvm/*; do
+        # Без этого пустой кандидат проверил бы /bin/javac.
+        [ -n "$home" ] || continue
+        case "$("$home/bin/javac" -version 2>/dev/null || true)" in
+            "javac $jdk" | "javac $jdk."*) found=$home; break ;;
+        esac
+    done
+    [ -n "$found" ] || { echo "Не найден JDK $jdk, задайте JAVA_HOME." >&2; exit 1; }
+    export JAVA_HOME="$found"
+
+    required=$(sed -n 's/.*"node": ">=\([0-9]*\.[0-9]*\)".*/\1/p' web/package.json)
+    if ! node_fits "$(command -v node || true)"; then
+        found=
+        for node in "${NVM_DIR:-$HOME/.nvm}/versions/node/v${required%.*}."*/bin/node \
+            "/opt/homebrew/opt/node@${required%.*}/bin/node" \
+            "/usr/local/opt/node@${required%.*}/bin/node"; do
+            if node_fits "$node"; then found=$node; break; fi
+        done
+        [ -n "$found" ] || { echo "Не найден Node ${required%.*}, не старше $required." >&2; exit 1; }
+        PATH=$(dirname "$found"):$PATH
+        export PATH
+    fi
+}
+
+# Та же старшая версия и не ниже минимальной: 22.12 подходит, 22.9 и 23.0 нет.
+node_fits() {
+    [ -x "$1" ] || return 1
+    version=$("$1" --version)
+    version=${version#v}
+    minor=${version#*.}
+    [ "${version%%.*}" = "${required%.*}" ] && [ "${minor%%.*}" -ge "${required#*.}" ]
+}
+
+# Ставит пакеты, только если их нет или lock-файл новее.
+web_packages() {
+    if [ ! -e web/node_modules/.package-lock.json ] ||
+        [ web/package-lock.json -nt web/node_modules/.package-lock.json ]; then
+        npm --prefix web ci --no-audit --no-fund
+    fi
+}
+
+# Всё, кроме Java: для неё check и verify запускают разные фазы Maven.
+check_rest() {
+    for script in dev .githooks/* tools/*.sh ops/*/*.sh; do
         sh -n "$script"
     done
     python3 -m json.tool .claude/settings.json >/dev/null
     python3 -m unittest discover -s tools/tests
+    web_packages
+    npm --prefix web run --silent check
+}
+
+check() {
+    toolchain
+    check_rest
+    ./mvnw -B -q spotless:check test
+}
+
+verify() {
+    toolchain
+    check_rest
+    ./mvnw -B -q spotless:check verify
+    smoke
+    echo "Полная проверка пройдена."
+}
+
+fix() {
+    toolchain
+    web_packages
+    npm --prefix web run --silent fix
+    ./mvnw -B -q spotless:apply
+}
+
+# Поднимает стенд с нуля под отдельным именем и на свободных портах,
+# работающий стенд не затрагивает.
+smoke() {
+    COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-secreate}-verify
+    COMPOSE_FILE=compose.yaml:ops/compose.verify.yaml
+    APP_PORT=0 EMULATOR_PORT=0 WEB_PORT=0 POSTGRES_PORT=0
+    export COMPOSE_PROJECT_NAME COMPOSE_FILE APP_PORT EMULATOR_PORT WEB_PORT POSTGRES_PORT
+    trap 'docker compose down >/dev/null 2>&1' EXIT
+    trap 'exit 1' INT TERM
+    docker compose build --quiet
+    if ! docker compose up -d --wait >/dev/null 2>&1; then
+        docker compose ps -a >&2
+        docker compose logs --tail 50 >&2
+        exit 1
+    fi
+    web=http://$(docker compose port web 80)
+    emulator=http://$(docker compose port emulator 8080)
+    for url in "$web/" "$web/api/health" "$emulator/actuator/health"; do
+        curl -fsS -o /dev/null "$url" || { echo "Стенд не отвечает: $url" >&2; exit 1; }
+    done
 }
 
 # Ждёт CI именно для этого коммита: последний запуск ветки может оказаться
@@ -115,6 +213,8 @@ command=${1:-}
 case "$command" in
     setup) setup ;;
     check) check ;;
+    fix) fix ;;
+    verify) verify ;;
     commits) ./tools/check-commits.sh "$@" ;;
     ci) ci "$@" ;;
     merge) merge "$@" ;;

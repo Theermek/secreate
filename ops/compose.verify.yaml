@@ -1,0 +1,7 @@
+# Дополнение для ./dev verify: база в памяти, чтобы проверка начиналась с нуля
+# и не оставляла томов.
+services:
+  postgres:
+    volumes:
+      - type: tmpfs
+        target: /var/lib/postgresql

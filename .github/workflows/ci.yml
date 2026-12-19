@@ -16,12 +16,25 @@ jobs:
   # Имя задания указано в защите main как обязательная проверка.
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Linters and fast tests
-        run: ./dev check
       - name: Commit format, session trailers, no personal email
         run: ./dev commits ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Linters, all tests, compose stack
+        run: ./dev verify
+      - name: Test output on failure
+        if: failure()
+        run: tail -n 200 */target/*-reports/*-output.txt || true
