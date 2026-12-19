@@ -5,6 +5,7 @@ hook   принимает событие хука Claude Code из stdin и до
        events/<session_id>.jsonl. Никогда не завершается с ошибкой.
 note   добавляет пояснение к сессии: вид, задача, исход, родитель.
 build  собирает registry.json из событий, журналов Claude Code и git log.
+archive  собирает очищенный agent-sessions.tar.gz для сдачи.
 
 Данные лежат вне репозитория: ../secreate-sessions рядом с основной копией,
 одинаково для всех worktree. Другое место задаёт SECREATE_SESSIONS_DIR.
@@ -34,9 +35,14 @@ TOKEN_FIELDS = {
     "cache_read": "cache_read_input_tokens",
 }
 SESSION_ID = re.compile(r"[0-9a-fA-F-]{36}")
-COST_NOTE = "недоступно: журнал Claude Code не содержит стоимости"
+COST_NOTE = ("оценка Claude Code по тарифам API, вместе с сабагентами и служебными вызовами; "
+             "при подписке фактическая оплата другая")
+COST_MISSING = "недоступно: Claude Code пишет стоимость при завершении процесса, записи нет"
+COST_IN_PARENT = "отдельно недоступно, входит в стоимость родительской сессии"
 MAX_CLOCK_GAP = 5  # секунд между событием хука и первой строкой журнала
-INTERNAL_NOTE ="служебный вызов Claude Code: журнала нет, модель и токены недоступны"
+INTERNAL_NOTE = ("Служебные вызовы, которые Claude Code делает сам. О них приходит только событие "
+                 "окончания: журнала нет, начало, модель и токены недоступны. Стоимость входит "
+                 "в стоимость родительской сессии.")
 
 
 def now():
@@ -195,12 +201,33 @@ def work_times(rows):
         r["timestamp"] for r in rows if r.get("timestamp") and r.get("type") != "attachment")]
 
 
+def session_cost(rows):
+    """Последняя запись о стоимости: она накопительная, с начала сессии.
+
+    Времени в ней нет, поэтому охват определяется по соседним строкам. Работа
+    после неё в сумму не вошла, и такая стоимость помечается неполной.
+    """
+    state = covers = latest = None
+    for row in rows:
+        if row.get("type") == "cost-state":
+            state, covers = row, latest
+        elif row.get("type") == "assistant" and row.get("timestamp"):
+            latest = row["timestamp"]
+    if not state:
+        return None
+    return {"amount": state.get("totalCostUSD"), "currency": "USD",
+            "covers_until": local_time(covers),
+            "complete": covers == latest and not state.get("hasUnknownModelCost"),
+            "by_model": {model: used.get("costUSD")
+                         for model, used in (state.get("modelUsage") or {}).items()}}
+
+
 def transcript_stats(path):
     """Сводка по журналу одной сессии или одного сабагента."""
     models, versions, branches = set(), set(), set()
     usage, tools, tool_errors = {}, {}, 0
     actions, active_ms = [], 0
-    title = None
+    title = last_words = None
     rows = read_lines(path)
     times = work_times(rows)
     for row in rows:
@@ -226,6 +253,11 @@ def transcript_stats(path):
             for block in blocks:
                 if block.get("type") == "tool_use":
                     tools[block.get("id")] = block.get("name")
+                    # Так сабагент возвращает отчёт, обычного текста в конце нет.
+                    if block.get("name") == "SubagentHandback":
+                        last_words = (block.get("input") or {}).get("message") or last_words
+                elif block.get("type") == "text":
+                    last_words = block.get("text") or last_words
         elif kind == "user":
             tool_errors += sum(1 for b in blocks if b.get("is_error"))
         action = human_action(row, blocks, tools)
@@ -251,6 +283,8 @@ def transcript_stats(path):
         "tool_calls": dict(sorted(by_tool.items())),
         "tool_errors": tool_errors,
         "human_actions": actions,
+        "last_words": last_words,
+        "cost": session_cost(rows),
     }
 
 
@@ -264,9 +298,16 @@ def process_alive(pid):
     return True
 
 
-def session_runs(events):
-    """Запуски одной сессии: возобновление продолжает её под тем же id."""
+def session_runs(events, first_row=None):
+    """Запуски одной сессии: возобновление продолжает её под тем же id.
+
+    Хуки могли появиться уже после начала сессии. Тогда первый запуск
+    восстанавливается по первой строке журнала.
+    """
     runs = []
+    if first_row and capture_mode(events) != "hooks":
+        runs.append({"started_at": first_row, "source": "transcript",
+                     "ended_at": None, "end_reason": None})
     for event in events:
         if event["event"] == "SessionStart" and event.get("source") != "compact":
             runs.append({"started_at": event["ts"], "source": event.get("source"),
@@ -374,6 +415,7 @@ def capture_mode(events):
 
 def base_record(session_id, parent, stats, notes):
     record = {"id": session_id, "parent_id": parent, "tool": "Claude Code", **stats}
+    del record["last_words"]
     record.update(kind="work", task=stats["title"], outcome=None, comments=[])
     for note in notes:
         record.update({k: note[k] for k in ("kind", "task", "outcome") if note.get(k)})
@@ -381,8 +423,19 @@ def base_record(session_id, parent, stats, notes):
             record["parent_id"] = note["parent"]
         if note.get("comment"):
             record["comments"].append(note["comment"])
-    record["cost"] = None
-    record["cost_note"] = COST_NOTE
+    record["outcome_source"] = "note" if record["outcome"] else None
+    record["cost_note"] = COST_NOTE if record["cost"] else COST_MISSING
+    return record
+
+
+def subagent_record(agent_id, session_id, stats, notes):
+    """Запись сабагента: исход по умолчанию — начало его собственного отчёта."""
+    record = base_record(agent_id, session_id, stats, notes)
+    if not record["outcome"] and stats["last_words"]:
+        words = " ".join(stats["last_words"].split())
+        record["outcome"] = words if len(words) <= 300 else words[:300] + "…"
+        record["outcome_source"] = "transcript"
+    record["cost"], record["cost_note"] = None, COST_IN_PARENT
     return record
 
 
@@ -391,7 +444,7 @@ def build_session(session_id, transcript, events, notes, alive):
     start = next((e for e in events if e["event"] == "SessionStart"), {})
     labels = {k: start[k] for k in ("kind", "task", "parent") if start.get(k)}
     record = base_record(session_id, None, stats, [labels, *notes])
-    runs = session_runs(events)
+    runs = session_runs(events, stats["started_at"])
     times = [t for t in (stats["started_at"], stats["ended_at"]) if t]
     times += [local_time(e["ts"]) for e in events]
     times.sort(key=datetime.fromisoformat)
@@ -415,7 +468,7 @@ def build_subagents(session_id, transcript, events, notes, kind):
         own_notes = [{"kind": kind}, *notes.get(agent_id, [])]
         stats = transcript_stats(path)
         runs = agent_runs(agent_id, events, work_times(read_lines(path)))
-        record = base_record(agent_id, session_id, stats, own_notes)
+        record = subagent_record(agent_id, session_id, stats, own_notes)
         record["task"] = record["task"] or meta.get("description")
         hooked = agent_id in seen
         finished = bool(runs and runs[-1]["ended_at"]) if hooked else meta.get("finished")
@@ -425,10 +478,10 @@ def build_subagents(session_id, transcript, events, notes, kind):
                       ended_at=stats["ended_at"] if finished else None,
                       status="ended" if finished else "unknown", transcript=str(path))
         yield record
-    yield from build_untracked_agents(session_id, transcript, events, kind)
+    yield from build_untracked_agents(session_id, transcript, events, notes, kind)
 
 
-def build_untracked_agents(session_id, transcript, events, kind):
+def build_untracked_agents(session_id, transcript, events, notes, kind):
     """Агенты, о которых известно только из событий: журнала на диске нет."""
     agents = {}
     for event in events:
@@ -439,7 +492,8 @@ def build_untracked_agents(session_id, transcript, events, kind):
         if (folder / f"agent-{agent_id}.jsonl").is_file():
             continue
         agent_type = next((e["agent_type"] for e in rows if e.get("agent_type")), None)
-        record = base_record(agent_id, session_id, transcript_stats(Path()), [{"kind": kind}])
+        record = subagent_record(agent_id, session_id, transcript_stats(Path()),
+                                 [{"kind": kind}, *notes.get(agent_id, [])])
         record.update(
             type="subagent" if agent_type else "internal", agent_type=agent_type,
             capture="hooks", transcript=None,
@@ -447,8 +501,6 @@ def build_untracked_agents(session_id, transcript, events, kind):
             started_at=next((e["ts"] for e in rows if e["event"] != "SubagentStop"), None),
             ended_at=rows[-1]["ts"],
             status="ended" if rows[-1]["event"] == "SubagentStop" else "unknown")
-        if not agent_type:
-            record["comments"].append(INTERNAL_NOTE)
         yield record
 
 
@@ -503,6 +555,8 @@ def build_registry(data, projects, checkout, alive=process_alive):
         records.append(session)
         records.extend(build_subagents(session_id, transcript, rows, notes, session["kind"]))
     records.sort(key=lambda r: datetime.fromisoformat(r["started_at"] or r["ended_at"] or now()))
+    internal = [r for r in records if r["type"] == "internal"]
+    records = [r for r in records if r["type"] != "internal"]
 
     history = list(commits(checkout))
     known = {r["id"] for r in records}
@@ -514,6 +568,10 @@ def build_registry(data, projects, checkout, alive=process_alive):
     return {
         "generated_at": now(),
         "sessions": records,
+        "internal_calls": {
+            "note": INTERNAL_NOTE,
+            "calls": [{"id": r["id"], "parent_id": r["parent_id"], "kind": r["kind"],
+                       "ended_at": r["ended_at"], "comments": r["comments"]} for r in internal]},
         "commits": history,
         "problems": {
             "commits_without_trailer": [
@@ -522,13 +580,15 @@ def build_registry(data, projects, checkout, alive=process_alive):
                 c["sha"] for c in history if set(c["sessions"]) - known],
             "subagents_without_transcript": [
                 r["id"] for r in records if r["type"] == "subagent" and not r["transcript"]],
+            "sessions_without_outcome": [
+                r["id"] for r in records if not r["outcome"] and r["status"] != "active"],
             "time_conflicts": list(time_conflicts(records)),
             "hook_errors": len(read_lines(data / "hook-errors.jsonl")),
         },
     }
 
 
-def cmd_build(_args):
+def write_registry():
     data = data_dir()
     projects = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
     registry = build_registry(data, projects, main_checkout(Path(__file__).parent))
@@ -537,12 +597,25 @@ def cmd_build(_args):
     draft = target.with_suffix(".tmp")
     draft.write_text(json.dumps(registry, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     draft.replace(target)
+    return registry, target
+
+
+def cmd_archive(args):
+    import session_archive  # нужен только здесь, хуку лишняя загрузка ни к чему
+    registry, _ = write_registry()
+    return session_archive.run(registry, data_dir(), main_checkout(Path(__file__).parent),
+                               args.commit, args.final)
+
+
+def cmd_build(_args):
+    registry, target = write_registry()
     for s in registry["sessions"]:
         output = (s["tokens"] or {}).get("output", "-")
         print(f"{s['id'][:8]:8}  {s['type']:8}  {s['kind']:4}  {s['status']:11}  "
               f"{s['capture']:14}  out={output!s:7}  commits={len(s['commits'])}  "
               f"files={len(s['files_committed'])}  human={len(s['human_actions'])}  "
               f"{s['task'] or ''}")
+    print(f"служебных вызовов: {len(registry['internal_calls']['calls'])}")
     print(f"problems: {json.dumps(registry['problems'], ensure_ascii=False)}")
     print(target)
     return 0
@@ -553,6 +626,11 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("hook").set_defaults(run=cmd_hook)
     commands.add_parser("build").set_defaults(run=cmd_build)
+    archive = commands.add_parser("archive")
+    archive.add_argument("commit", nargs="?", default="origin/main")
+    archive.add_argument("--final", action="store_true",
+                         help="отказать, если есть незавершённые сессии или проблемы в реестре")
+    archive.set_defaults(run=cmd_archive)
     note = commands.add_parser("note")
     note.add_argument("session")
     note.add_argument("--kind", choices=("work", "test"))

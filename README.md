@@ -69,4 +69,5 @@ EMULATOR_PORT=8111 POSTGRES_PORT=8113 docker compose up --build
 
 Каждый коммит получает трейлер `Claude-Session: <id>` (сделан агентом) или
 `Manual-Edit: true` (сделан вручную). Реестр сессий лежит вне репозитория, в
-`../secreate-sessions`, и собирается командой `tools/sessions.py build`.
+`../secreate-sessions`, и собирается командой `tools/sessions.py build`. Очищенный
+архив для сдачи собирает `tools/sessions.py archive`, для него нужен gitleaks.

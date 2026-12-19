@@ -1,0 +1,383 @@
+"""Очищенный архив агентских сессий для сдачи. Запуск: tools/sessions.py archive.
+
+Журналы только читаются. В архив попадают известные виды записей, остальные
+заменяются пометкой: новый служебный вид не утечёт сам собой. Готовый каталог
+проверяется отдельно, и при любой находке архив не создаётся.
+"""
+import json
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+import sessions
+
+NAME = "agent-sessions"
+KEPT_ROWS = {"user", "assistant", "system", "attachment", "ai-title", "queue-operation",
+             "pr-link", "cost-state", "mode", "permission-mode"}
+KEPT_ATTACHMENTS = {
+    "queued_command", "model", "model_call", "date", "environment", "file", "instructions",
+    "plan_mode", "plan_mode_exit", "plan_file_reference", "auto_mode", "auto_mode_rules",
+    "edited_text_file", "compact_file_reference", "command_permissions", "invoked_skills",
+    "total_tokens_reminder", "remote_session_change"}
+# По этим полям строки связаны между собой, поэтому они остаются и у вырезанных.
+ENVELOPE = ("type", "uuid", "parentUuid", "logicalParentUuid", "sessionId", "agentId",
+            "timestamp", "isSidechain", "version")
+DROPPED_KEYS = {"signature", "account", "accountUuid", "organizationUuid", "credential", "betas"}
+THINKING = {"thinking", "redacted_thinking"}
+
+EMAIL = re.compile(r"[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+SECRETS = (
+    ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*"
+                               r"PRIVATE KEY-----|\Z)", re.S)),
+    ("token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[\w-]{20,}"
+                         r"|xox[a-z]-[\w-]{10,}|(?:AKIA|ASIA)[A-Z0-9]{16}|npm_[A-Za-z0-9]{30,}"
+                         r"|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*)")),
+    ("header", re.compile(r"(?i)\b(?:(?:set-)?cookie|authorization)\s*:\s*[^\s\"'][^\n\"']*")),
+    ("url_password", re.compile(r"(?<=://)[^\s/:@\"']+:[^\s/@\"']+(?=@)")),
+)
+
+
+class LeakFound(Exception):
+    pass
+
+
+def public_email(address):
+    local, _, domain = address.lower().rpartition("@")
+    return (local.endswith(("noreply", "git")) or domain == "users.noreply.github.com"
+            or domain in ("example.com", "example.org"))
+
+
+class Cleaner:
+    """Убирает секреты и личные данные, считает, сколько и чего убрано."""
+
+    def __init__(self, home, terms):
+        self.home = str(home)
+        self.slug = re.sub(r"[^A-Za-z0-9]", "-", self.home)
+        self.terms = [t.lower() for t in terms]
+        # Длинные раньше: короткое слово может быть началом длинного.
+        ordered = sorted(terms, key=len, reverse=True)
+        self.term_pattern = re.compile("|".join(map(re.escape, ordered)), re.I) if terms else None
+        self.counts = Counter()
+        self.removed_rows = Counter()
+
+    def text(self, value):
+        for name, pattern in SECRETS:
+            value, hits = pattern.subn(f"[удалено: {name}]", value)
+            self.counts[name] += hits
+        value = EMAIL.sub(self._email, value)
+        if self.term_pattern:
+            value, hits = self.term_pattern.subn("[удалено]", value)
+            self.counts["private_term"] += hits
+        for private, public in ((self.home, "/home/user"), (self.slug, "-home-user")):
+            self.counts["home_path"] += value.count(private)
+            value = value.replace(private, public)
+        return value
+
+    def _email(self, match):
+        if public_email(match.group()):
+            return match.group()
+        self.counts["email"] += 1
+        return "[удалено: email]"
+
+    def value(self, item):
+        if isinstance(item, str):
+            return self.text(item)
+        if isinstance(item, list):
+            return [self.value(x) for x in item]
+        if not isinstance(item, dict):
+            return item
+        if item.get("type") in THINKING:
+            self.counts["thinking"] += 1
+            return {"type": item["type"], "removed": "скрытые рассуждения модели"}
+        result = {}
+        for key, inner in item.items():
+            if key in DROPPED_KEYS:
+                self.counts["service_field"] += 1
+            else:
+                result[self.text(key)] = self.value(inner)
+        return result
+
+    def row(self, row):
+        """Очищенная строка журнала или None, если в ней нет события."""
+        kind = row.get("type")
+        if kind not in KEPT_ROWS:
+            self.removed_rows[str(kind)] += 1
+            if not row.get("uuid"):
+                return None
+            row = {k: row[k] for k in ENVELOPE if k in row}
+            row["removed"] = "служебная запись Claude Code"
+        elif kind == "attachment":
+            subtype = (row.get("attachment") or {}).get("type")
+            if subtype not in KEPT_ATTACHMENTS:
+                self.removed_rows[f"attachment:{subtype}"] += 1
+                row = {k: row[k] for k in ENVELOPE if k in row}
+                row["attachment"] = {"type": subtype, "removed": "служебная запись Claude Code"}
+        return self.value(row)
+
+
+def read_terms(data):
+    """Личные слова перечислены вне репозитория: сам список тоже личный."""
+    path = data / "redact.txt"
+    if not path.is_file():
+        raise SystemExit(f"Нет {path}: перечислите там слова, которые нужно убрать, "
+                         "или создайте пустой файл.")
+    lines = (line.strip() for line in path.read_text(encoding="utf-8").splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def write_rows(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as out:
+        for row in rows:
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def row_text(row):
+    """Слова человека из строки журнала, для списка вмешательств."""
+    attachment = row.get("attachment") or {}
+    content = attachment.get("prompt") or (row.get("message") or {}).get("content") or ""
+    if isinstance(content, list):
+        parts = (b.get("text") or b.get("content") or "" for b in content if isinstance(b, dict))
+        content = "\n".join(p if isinstance(p, str) else row_text({"message": {"content": p}})
+                            for p in parts)
+    return content if len(content) <= 500 else content[:500] + "…"
+
+
+def collect_texts(rows, texts):
+    """Текст каждой строки и вызовы инструментов, на которые она отвечает."""
+    calls = {}
+    for row in rows:
+        content = (row.get("message") or {}).get("content")
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        calls.update((b["id"], b) for b in blocks if b.get("type") == "tool_use" and b.get("id"))
+        if row.get("uuid"):
+            answered = next((calls[b["tool_use_id"]] for b in blocks
+                             if b.get("tool_use_id") in calls), None)
+            texts[row["uuid"]] = {"text": row_text(row)}
+            if answered:
+                call = answered.get("input") or {}
+                texts[row["uuid"]].update(tool=answered.get("name"), command=call.get("command"))
+
+
+def copy_session(record, root, cleaner, texts, skipped):
+    """Копирует журнал сессии, её сабагентов и большие ответы инструментов."""
+    source = Path(record["transcript"])
+    files = [(source, Path(source.name))]
+    folder = source.with_suffix("")
+    if folder.is_dir():
+        files += [(p, p.relative_to(source.parent)) for p in sorted(folder.rglob("*"))
+                  if p.is_file()]
+    copied = {}
+    for path, relative in files:
+        target = root / "transcripts" / relative
+        if path.name.endswith((".jsonl", ".jsonl.record")):
+            target = target.with_name(target.name.replace(".jsonl.record", ".jsonl"))
+            rows = [r for r in map(cleaner.row, sessions.read_lines(path)) if r]
+            collect_texts(rows, texts)
+            write_rows(target, rows)
+        elif path.suffix == ".json":
+            write_json(target, cleaner.value(json.loads(path.read_text(encoding="utf-8"))))
+        elif path.suffix == ".txt":
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(cleaner.text(path.read_text(encoding="utf-8", errors="replace")),
+                              encoding="utf-8")
+        else:
+            skipped.append(cleaner.text(str(relative)))
+            continue
+        copied[str(path)] = str(target.relative_to(root))
+    return copied
+
+
+def usage_summary(records, at):
+    """Календарное время и сумма работы сессий — разные величины."""
+    starts = [r["started_at"] for r in records if r["started_at"]]
+    first = min(starts, key=datetime.fromisoformat)
+    main = [r for r in records if r["type"] == "session"]
+    tokens, tools = Counter(), Counter()
+    for record in records:
+        tokens.update(record["tokens"] or {})
+        tools.update(record["tool_calls"])
+    priced = [r for r in main if r["cost"]]
+    return {
+        "calendar": {"from": first, "to": at,
+                     "hours": round(sessions.seconds_between(first, at) / 3600, 2),
+                     "note": "от первого запуска агента до сборки архива, вместе с простоями"},
+        "active": {"hours": round(sum(r["active_ms"] or 0 for r in records) / 3_600_000, 2),
+                   "unknown_for": [r["id"] for r in records if r["active_ms"] is None],
+                   "note": "сумма по сессиям и сабагентам, параллельная работа складывается"},
+        "sessions": dict(Counter(f"{r['type']}:{r['kind']}:{r['status']}" for r in records)),
+        "tokens": dict(tokens),
+        "tokens_unknown_for": [r["id"] for r in records if r["tokens"] is None],
+        "tool_calls": dict(sorted(tools.items())),
+        "tool_errors": sum(r["tool_errors"] for r in records),
+        "cost": {"amount": round(sum(r["cost"]["amount"] for r in priced), 4), "currency": "USD",
+                 "note": sessions.COST_NOTE,
+                 "incomplete_for": [r["id"] for r in priced if not r["cost"]["complete"]],
+                 "unknown_for": [r["id"] for r in main if not r["cost"]]},
+        "human_actions": dict(Counter(a["kind"] for r in records for a in r["human_actions"])),
+    }
+
+
+def leaks(root, cleaner):
+    """Независимая проверка готовых файлов: по сырому тексту и через gitleaks."""
+    found = []
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        name = path.relative_to(root)
+        for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+            lowered = line.lower()
+            # Путь сверяется с учётом регистра: /users/<логин> есть и в адресах GitHub.
+            if (cleaner.home in line or cleaner.slug in line
+                    or any(term in lowered for term in cleaner.terms)):
+                found.append(f"{name}:{number}: личное слово или путь")
+            if not all(public_email(a) for a in EMAIL.findall(line)):
+                found.append(f"{name}:{number}: email")
+    if not shutil.which("gitleaks"):
+        raise LeakFound("gitleaks не установлен, без него архив не проверить")
+    report = root.parent / "gitleaks.json"
+    result = subprocess.run(
+        ["gitleaks", "dir", str(root), "--no-banner", "--redact", "--log-level", "error",
+         "--report-format", "json", "--report-path", str(report)],
+        capture_output=True, text=True)
+    if result.returncode:
+        rows = json.loads(report.read_text(encoding="utf-8")) if report.is_file() else []
+        found += [f"{Path(r['File']).name}:{r['StartLine']}: gitleaks {r['RuleID']}" for r in rows]
+        if not rows:
+            found.append(f"gitleaks завершился с кодом {result.returncode}: {result.stderr}")
+    return found
+
+
+def readme(meta, usage, registry):
+    cost, problems = usage["cost"], {k: v for k, v in registry["problems"].items() if v}
+    unfinished = [s["id"] for s in registry["sessions"] if s["status"] == "active"]
+    partial = cost["incomplete_for"] + cost["unknown_for"]
+    return f"""# Архив агентских сессий
+
+- Репозиторий: {meta['repository']}
+- Итоговый коммит: `{meta['commit']}`
+- Собран: {meta['generated_at']}
+- Инструмент: Claude Code {', '.join(meta['versions'])}
+
+## Что внутри
+
+| Файл | Содержание |
+|---|---|
+| `registry.json` | все сессии и сабагенты: родитель, модель, версия, время, задача, исход, токены, коммиты |
+| `usage.json` | сводка: календарное и рабочее время, токены, стоимость, вызовы инструментов |
+| `interventions.json` | вмешательства человека со словами и коммиты, сделанные вручную |
+| `redaction.json` | что и сколько раз удалено при очистке |
+| `transcripts/` | штатные журналы Claude Code: сессии, сабагенты, большие ответы инструментов |
+| `events/` | события хуков: запуски, остановки, вызовы инструментов |
+| `notes.jsonl` | пояснения к сессиям, добавленные во время работы |
+
+## Как читать
+
+- Сессия находится по `id` в `registry.json`, её журнал указан в поле `transcript`.
+- Родитель сабагента — `parent_id`. Строки журнала связаны через `uuid` и `parentUuid`.
+- Коммиты сессии — `commits`; обратная связь — трейлер `Claude-Session` в коммите.
+  `Manual-Edit: true` отмечает ручную правку.
+- `runs` — отдельные запуски одной сессии. `source: transcript` означает, что запуск был
+  до появления хуков и восстановлен по журналу; то же значит `capture: backfill`.
+- `kind: test` — сессии для проверки самого реестра.
+- `internal_calls` — служебные вызовы Claude Code, пояснение там же.
+- `outcome_source: transcript` — исход взят из отчёта самого сабагента.
+
+## Объём
+
+- Календарно {usage['calendar']['hours']} ч, работа агентов в сумме {usage['active']['hours']} ч.
+- Стоимость {cost['amount']} USD: {cost['note']}.
+- Стоимость неполна или неизвестна для: {', '.join(partial) or 'нет таких'}.
+
+## Ограничения
+
+- Claude Code пишет стоимость только при завершении процесса.
+- Недоступные показатели равны `null`, причина указана рядом.
+- Не завершены к моменту сборки: {', '.join(unfinished) or 'нет таких'}.
+- Незакрытые проблемы реестра: {json.dumps(problems, ensure_ascii=False) if problems else 'нет'}.
+
+## Очистка
+
+Удалены секреты, почта, личные слова, идентификаторы аккаунта и скрытые рассуждения модели.
+Домашний каталог заменён на `/home/user`. Служебные записи Claude Code вырезаны, но строки,
+на которые ссылаются другие, оставлены с пометкой `removed`. Подсчёт — в `redaction.json`.
+Результат проверен поиском по словам и gitleaks.
+"""
+
+
+def run(registry, data, repo, commit, final):
+    if final:
+        unfinished = [s["id"] for s in registry["sessions"] if s["status"] == "active"]
+        problems = {k: v for k, v in registry["problems"].items() if v}
+        if unfinished or problems:
+            print(f"Итоговый архив не создан. Не завершены: {unfinished}, проблемы: "
+                  f"{json.dumps(problems, ensure_ascii=False)}")
+            return 1
+    sha = sessions.git("rev-parse", "--verify", f"{commit}^{{commit}}", cwd=repo).strip()
+    pushed = subprocess.run(["git", "merge-base", "--is-ancestor", sha, "origin/main"], cwd=repo)
+    if pushed.returncode:
+        raise SystemExit(f"Коммита {sha} нет в origin/main: проверяющий его не увидит.")
+    remote = sessions.git("remote", "get-url", "origin", cwd=repo).strip()
+    remote = re.sub(r"^git@([^:]+):", r"https://\1/", remote)
+
+    cleaner = Cleaner(Path.home(), read_terms(data))
+    with tempfile.TemporaryDirectory() as draft:
+        root = Path(draft) / NAME
+        texts, skipped, copied = {}, [], {}
+        for record in registry["sessions"]:
+            if record["type"] == "session" and record["transcript"]:
+                copied.update(copy_session(record, root, cleaner, texts, skipped))
+        registry = json.loads(json.dumps(registry))
+        for record in registry["sessions"]:
+            record["transcript"] = copied.get(record["transcript"])
+        meta = {"repository": remote, "commit": sha, "generated_at": sessions.now(),
+                "versions": sorted({v for r in registry["sessions"] for v in r["versions"]})}
+        usage = usage_summary(registry["sessions"], meta["generated_at"])
+        write_json(root / "registry.json", cleaner.value({**meta, **registry}))
+        write_json(root / "usage.json", usage)
+        write_json(root / "interventions.json", cleaner.value({
+            "actions": [{"session_id": r["id"], **a, **texts.get(a["uuid"], {})}
+                        for r in registry["sessions"] for a in r["human_actions"]],
+            "manual_commits": [c for c in registry["commits"] if c["manual_edit"]]}))
+        for path in sorted((data / "events").glob("*.jsonl")):
+            rows = sessions.read_lines(path)
+            for row in rows:
+                for key in ("transcript_path", "agent_transcript_path"):
+                    if row.get(key):
+                        row[key] = copied.get(row[key])
+            write_rows(root / "events" / path.name, map(cleaner.value, rows))
+        for name in ("notes.jsonl", "hook-errors.jsonl"):
+            if (data / name).is_file():
+                write_rows(root / name, map(cleaner.value, sessions.read_lines(data / name)))
+        (root / "README.md").write_text(cleaner.text(readme(meta, usage, registry)),
+                                        encoding="utf-8")
+        write_json(root / "redaction.json", {
+            "replaced": dict(cleaner.counts), "removed_rows": dict(cleaner.removed_rows),
+            "skipped_files": skipped})
+
+        found = leaks(root, cleaner)
+        if found:
+            shown = "\n".join(found[:30])
+            raise LeakFound(f"Архив не создан, найдено {len(found)}:\n{shown}")
+        target = data / f"{NAME}.tar.gz"
+        packed = Path(draft) / target.name
+        with tarfile.open(packed, "w:gz") as tar:
+            tar.add(root, NAME, filter=anonymous)
+        shutil.move(str(packed), str(target))
+    print(f"{target}: {target.stat().st_size / 1_048_576:.1f} МБ, коммит {sha}")
+    print(f"удалено: {json.dumps(dict(cleaner.counts), ensure_ascii=False)}")
+    return 0
+
+
+def anonymous(info):
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    return info
