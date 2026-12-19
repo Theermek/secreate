@@ -1,0 +1,26 @@
+#!/bin/sh
+# Связывает коммит с сессией агента или помечает его как ручной.
+# Этот хук, в отличие от pre-commit, не отключается флагом --no-verify.
+set -eu
+
+session="${CLAUDE_CODE_SESSION_ID:-}"
+
+if [ -z "$session" ]; then
+    trailer="Manual-Edit: true"
+else
+    common=$(git rev-parse --path-format=absolute --git-common-dir)
+    data="${SECREATE_SESSIONS_DIR:-$(dirname "$(dirname "$common")")/secreate-sessions}"
+    if [ ! -s "$data/events/$session.jsonl" ]; then
+        cat >&2 <<MSG
+Коммит остановлен: сессии $session нет в реестре
+($data/events).
+Хуки Claude Code не записали ни одного события. Проверьте:
+  1. блок hooks в .claude/settings.json и доверие к каталогу (/hooks);
+  2. ошибки в $data/hook-errors.jsonl.
+MSG
+        exit 1
+    fi
+    trailer="Claude-Session: $session"
+fi
+
+git interpret-trailers --in-place --if-exists addIfDifferent --trailer "$trailer" "$1"
