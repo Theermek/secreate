@@ -351,12 +351,73 @@ class BuildTest(TempCase):
             {"ts": sessions.now(), "event": "SubagentStop", "agent_id": "int", "agent_type": ""},
             {"ts": sessions.now(), "event": "SubagentStart", "agent_id": "lost",
              "agent_type": "Explore"})
+        write_jsonl(self.data / "notes.jsonl", [{"session_id": "lost", "outcome": "неизвестен"}])
         registry, found = self.build()
-        self.assertEqual((found["int"]["type"], found["int"]["parent_id"]), ("internal", SID))
-        self.assertIsNone(found["int"]["started_at"])
-        self.assertIsNone(found["int"]["tokens"])
+        calls = registry["internal_calls"]["calls"]
+        self.assertEqual([(c["id"], c["parent_id"]) for c in calls], [("int", SID)])
+        self.assertNotIn("int", found)
         self.assertEqual(found["lost"]["type"], "subagent")
+        self.assertEqual(found["lost"]["outcome"], "неизвестен")
         self.assertEqual(registry["problems"]["subagents_without_transcript"], ["lost"])
+
+    def test_cost_is_cumulative_and_marked_incomplete_after_more_work(self):
+        path = self.transcript()
+        rows = sessions.read_lines(path)
+
+        def state(amount):
+            return {"type": "cost-state", "totalCostUSD": amount,
+                    "modelUsage": {"claude-haiku-5-5": {"costUSD": amount}}}
+        write_jsonl(path, [*rows[:2], state(0.1), *rows[2:], state(0.25)])
+        cost = self.build()[1][SID]["cost"]
+        self.assertEqual((cost["amount"], cost["currency"], cost["complete"]), (0.25, "USD", True))
+        write_jsonl(path, [*rows, state(0.25), assistant("m3", "2026-01-01T00:01:00.000Z", 1)])
+        cost = self.build()[1][SID]["cost"]
+        self.assertEqual((cost["amount"], cost["complete"]), (0.25, False))
+        self.assertEqual(cost["covers_until"], sessions.local_time("2026-01-01T00:00:09.000Z"))
+
+    def test_run_before_hooks_is_restored_from_transcript(self):
+        self.transcript()
+        self.register(SID, {"ts": "2026-01-01T00:00:07.000+00:00", "event": "Stop"},
+                      {"ts": "2026-01-01T00:00:10.000+00:00", "event": "SessionEnd"},
+                      {"ts": "2026-01-01T00:05:00.000+00:00", "event": "SessionStart",
+                       "source": "resume"})
+        runs = self.build()[1][SID]["runs"]
+        self.assertEqual([r["source"] for r in runs], ["transcript", "resume"])
+        self.assertEqual(runs[0]["started_at"], sessions.local_time("2026-01-01T00:00:00.000Z"))
+        self.assertEqual(runs[0]["ended_at"], "2026-01-01T00:00:10.000+00:00")
+
+    def test_subagent_outcome_comes_from_its_report_unless_noted(self):
+        self.transcript()
+        report = {"type": "assistant", "timestamp": "2026-01-01T00:00:08.000Z", "message": {
+            "id": "c2", "content": [{"type": "tool_use", "id": "t", "name": "SubagentHandback",
+                                     "input": {"message": "Вердикт:\nвсё хорошо"}}]}}
+        self.subagent("abc", assistant("c1", "2026-01-01T00:00:06.000Z", 7), report)
+        agent = self.build()[1]["abc"]
+        self.assertEqual((agent["outcome"], agent["outcome_source"]),
+                         ("Вердикт: всё хорошо", "report"))
+        write_jsonl(self.data / "notes.jsonl", [{"session_id": "abc", "outcome": "принято"}])
+        agent = self.build()[1]["abc"]
+        self.assertEqual((agent["outcome"], agent["outcome_source"]), ("принято", "note"))
+
+    def test_interrupted_subagent_has_no_invented_outcome(self):
+        self.transcript()
+        said = {"type": "assistant", "timestamp": "2026-01-01T00:00:08.000Z", "message": {
+            "id": "c1", "content": [{"type": "text", "text": "Сейчас посмотрю файл"}]}}
+        self.subagent("abc", said)
+        registry, found = self.build()
+        self.assertIsNone(found["abc"]["outcome"])
+        self.assertIn("abc", registry["problems"]["sessions_without_outcome"])
+        meta = self.slug / SID / "subagents/agent-abc.meta.json"
+        meta.write_text('{"finished": true}')
+        agent = self.build()[1]["abc"]
+        self.assertEqual((agent["outcome"], agent["outcome_source"]),
+                         ("Сейчас посмотрю файл", "last_message"))
+
+    def test_long_outcome_is_cut_between_words(self):
+        stats = sessions.transcript_stats(self.tmp / "нет")
+        stats["report"] = "а" * 290 + " someone@private.test и дальше"
+        outcome = sessions.subagent_record("abc", SID, stats, [])["outcome"]
+        self.assertEqual(outcome, "а" * 290 + " …")
 
     def test_committed_files_are_listed(self):
         self.transcript()
