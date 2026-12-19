@@ -1,6 +1,7 @@
 package secreate.app.tasks;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -54,6 +55,10 @@ class TaskController {
             @RequestParam(required = false) String q,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
+        // Пустое значение среди нескольких Spring превращает в null.
+        if (states != null && states.stream().anyMatch(Objects::isNull)) {
+            throw ApiException.invalid("state", "Недопустимое значение");
+        }
         return tasks.list(
                 user,
                 states == null ? List.of() : states,

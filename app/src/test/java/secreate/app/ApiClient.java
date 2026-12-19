@@ -88,6 +88,17 @@ public class ApiClient {
         return post("createTask", "/api/tasks", form, Map.of("Idempotency-Key", key.toString()));
     }
 
+    /** Только статус, без сверки с контрактом: для адресов, которых в нём нет. */
+    public int status(String path) {
+        try {
+            return http.send(request(path).build(), BodyHandlers.discarding()).statusCode();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     public Optional<String> cookie(String name) {
         return cookies.getCookieStore().getCookies().stream()
                 .filter(cookie -> cookie.getName().equals(name))

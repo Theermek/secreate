@@ -1,5 +1,6 @@
 package secreate.app.identity;
 
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -42,6 +43,9 @@ class SecurityConfiguration {
         return http.securityContext(context -> context.securityContextRepository(contexts))
                 .authorizeHttpRequests(requests ->
                         requests.requestMatchers("/actuator/health")
+                                .permitAll()
+                                // Иначе отказ сервера до контроллера (400) выглядел бы как 401.
+                                .dispatcherTypeMatchers(DispatcherType.ERROR)
                                 .permitAll()
                                 .requestMatchers(HttpMethod.POST, SESSION)
                                 .permitAll()

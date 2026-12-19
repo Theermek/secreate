@@ -107,6 +107,17 @@ class SessionIT extends ApiTest {
     }
 
     @Test
+    void addressesOutsideTheApiStayClosed() {
+        var client = initiator();
+
+        assertThat(client.status("/api/unknown")).isEqualTo(404);
+        assertThat(client.status("/actuator/env")).isEqualTo(403);
+        assertThat(client.status("/error")).isEqualTo(403);
+        // Отклонён до контроллера, вход ни при чём.
+        assertThat(client.status("/api/tasks;a=b")).isEqualTo(400);
+    }
+
+    @Test
     void rolesDoNotMix() {
         var task = create(initiator(), "Чужая роль");
         var operator = operator();
