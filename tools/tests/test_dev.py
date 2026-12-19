@@ -194,8 +194,21 @@ class WorktreeTest(DevCase):
         copy = self.add()
         self.assertNotIn("чужой стенд", self.dev("doctor", cwd=copy).stderr)
         result = self.dev("doctor", cwd=copy, POSTGRES_PORT="8103")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("unset POSTGRES_PORT", result.stderr)
+        self.assertIn("чужой стенд. Выполните unset POSTGRES_PORT", result.stderr)
+
+    def test_doctor_warns_about_leftover_environment_without_env_file(self):
+        self.assertNotIn("unset", self.dev("doctor", POSTGRES_PORT="8103").stderr)
+        result = self.dev("doctor", COMPOSE_PROJECT_NAME="secreate-one")
+        self.assertIn("unset COMPOSE_PROJECT_NAME", result.stderr)
+
+    def test_verify_shows_why_image_build_failed(self):
+        docker = self.tmp / "bin/docker"
+        docker.write_text("#!/bin/sh\necho 'причина сбоя'\nexit 1\n")
+        script = 'set -eu; eval "$(sed -n \'/^env_value() {/,/^}/p;/^smoke() {/,/^}/p\' dev)"; smoke'
+        result = subprocess.run(["sh", "-c", script], cwd=self.repo, env=self.env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("причина сбоя", result.stderr)
 
     def test_leftover_volume_is_reported(self):
         result = self.dev("worktree", "add", "feat/one", FAKE_DOCKER_HAS="secreate-one_postgres")
