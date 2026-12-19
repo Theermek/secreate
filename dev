@@ -13,7 +13,8 @@ usage() {
 ./dev worktree     рабочие копии для параллельной работы: add, remove, list
 ./dev commits      проверить историю: формат, трейлеры, личная почта
 ./dev ci [коммит]  дождаться CI отправленного коммита, по умолчанию HEAD
-./dev merge <PR>   влить принятый PR и проверить историю main
+./dev merge <PR>   влить PR без пользователя, если это разрешает решение 029
+./dev merge-approved <PR>  влить PR, который пользователь принял
 ./dev drop <ветка> удалить влитую ветку, если на неё не нацелен открытый PR
 TEXT
 }
@@ -372,10 +373,40 @@ ci() {
     [ "${result%% *}" = success ]
 }
 
-# Запускается только после явного «принимаю». Адрес автора задан прямо:
-# без него GitHub подставляет в merge-коммит основную почту аккаунта.
+# Вливание без пользователя, решение 029. Что проверить нельзя, остаётся на агенте:
+# ревью без открытых замечаний и соответствие плану.
 merge() {
     pr=${1:?укажите номер PR}
+    git fetch -q origin
+    head=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)
+    base=$(gh pr view "$pr" --json baseRefName --jq .baseRefName)
+    [ "$base" = main ] || { echo "PR $pr нацелен на $base, а не на main." >&2; exit 1; }
+    # Правила берутся из main, чтобы ветка не могла смягчить их для самой себя.
+    # Файла нет там только до вливания PR, который его добавил.
+    policy=$(git show origin/main:tools/merge_policy.py 2>/dev/null || cat tools/merge_policy.py)
+    if ! python3 -c "$policy" origin/main "$head"; then
+        echo "PR $pr не влит: он ждёт пользователя (решение 029)." >&2
+        echo "После его «принимаю»: ./dev merge-approved $pr" >&2
+        exit 1
+    fi
+    if ! gh pr checks "$pr" --required >/dev/null; then
+        echo "PR $pr не влит: обязательные проверки CI не зелёные." >&2
+        exit 1
+    fi
+    merge_head
+}
+
+# Запускается только после явного «принимаю» по этому PR.
+merge_approved() {
+    pr=${1:?укажите номер PR}
+    git fetch -q origin
+    head=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)
+    merge_head
+}
+
+# Вливает коммит $head из PR $pr. Адрес автора задан прямо: без него GitHub
+# подставляет в merge-коммит основную почту аккаунта.
+merge_head() {
     session=${CLAUDE_CODE_SESSION_ID:-}
     trailer=${session:+Claude-Session: $session}
     email=$(git config user.email)
@@ -383,9 +414,7 @@ merge() {
         *@users.noreply.github.com) ;;
         *) echo "user.email не является адресом noreply, вливание отменено." >&2; exit 1 ;;
     esac
-    head=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)
     title=$(gh pr view "$pr" --json title --jq .title)
-    git fetch -q origin
     ./tools/check-commits.sh "$head"
     gh pr merge "$pr" --merge --match-head-commit "$head" --author-email "$email" \
         --subject "Merge pull request #$pr: $title" --body "${trailer:-Manual-Edit: true}"
@@ -434,6 +463,7 @@ case "$command" in
     commits) ./tools/check-commits.sh "$@" ;;
     ci) ci "$@" ;;
     merge) merge "$@" ;;
+    merge-approved) merge_approved "$@" ;;
     drop) drop "$@" ;;
     *) usage; [ -z "$command" ] || exit 2 ;;
 esac
