@@ -23,7 +23,9 @@ argument-hint: "[описание задачи]"
    git switch main && git pull --ff-only
    git switch -c <тип>/<краткое-имя>
    ```
-   Тип как в Conventional Commits. В worktree, где `main` занят другой копией:
+   Тип как в Conventional Commits. Для параллельной работы вместо этого
+   `./dev worktree add <тип>/<имя>`, дальше всё выполняется в новой копии.
+   Следующая задача в уже созданной копии, где `main` занят основной:
    `git fetch origin && git switch --no-track -c <тип>/<имя> origin/main`.
 5. **Назвать план** в двух-пяти строках и приступить, не дожидаясь ответа.
 

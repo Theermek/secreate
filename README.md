@@ -34,6 +34,9 @@ COMPOSE_PROJECT_NAME=secreate2 WEB_PORT=8112 APP_PORT=8110 \
 EMULATOR_PORT=8111 POSTGRES_PORT=8113 docker compose up --build
 ```
 
+Те же переменные можно записать в `.env` в корне копии. Их читают compose,
+`app` и `emulator` при запуске из IDE и сервер разработки Vite.
+
 ## Разработка
 
 Нужны git, Python 3.9+, JDK 25, Node 22 и, для вливания PR, `gh`. Maven ставить
@@ -52,6 +55,10 @@ EMULATOR_PORT=8111 POSTGRES_PORT=8113 docker compose up --build
 | `./dev check` | линтеры и быстрые тесты, запускается перед каждым коммитом |
 | `./dev verify` | то же, тесты с настоящим PostgreSQL и запуск всего стенда; нужен Docker. CI вызывает её же |
 | `./dev fix` | исправление форматирования |
+| `./dev doctor` | проверка инструментов, Docker и свободного места |
+| `./dev worktree add <тип/имя>` | рабочая копия `../secreate-wt/<имя>` с новой веткой, своими портами и базой |
+| `./dev worktree remove <имя>` | удаление копии без незакоммиченных изменений; ветка, данные Docker и журналы остаются |
+| `./dev worktree list` | список копий с ветками и портами |
 | `./dev commits` | проверка истории: формат, трейлеры, личная почта |
 | `./dev ci [коммит]` | ожидание CI отправленного коммита |
 | `./dev merge <PR>` | вливание принятого PR с проверкой истории |

@@ -9,6 +9,8 @@ usage() {
 ./dev check        линтеры и быстрые тесты
 ./dev fix          исправить форматирование
 ./dev verify       всё, включая тесты с БД и запуск стенда, нужен Docker
+./dev doctor       проверить инструменты, Docker и место на диске
+./dev worktree     рабочие копии для параллельной работы: add, remove, list
 ./dev commits      проверить историю: формат, трейлеры, личная почта
 ./dev ci [коммит]  дождаться CI отправленного коммита, по умолчанию HEAD
 ./dev merge <PR>   влить принятый PR и проверить историю main
@@ -92,7 +94,7 @@ check_rest() {
         sh -n "$script"
     done
     python3 -m json.tool .claude/settings.json >/dev/null
-    python3 -m unittest discover -s tools/tests
+    python3 tools/run_tests.py
     web_packages
     npm --prefix web run --silent check
 }
@@ -104,6 +106,7 @@ check() {
 }
 
 verify() {
+    require_space
     toolchain
     check_rest
     ./mvnw -B -q spotless:check verify
@@ -118,16 +121,213 @@ fix() {
     ./mvnw -B -q spotless:apply
 }
 
+# Свободное место в ГБ.
+free_space() {
+    df -Pk . | awk 'NR == 2 {print int($4 / 1048576)}'
+}
+
+# Docker и Maven, которым не хватило места, падают невнятно и портят кэш.
+require_space() {
+    free=$(free_space)
+    [ "$free" -ge 4 ] || { echo "Свободно $free ГБ, нужно не меньше 4. Очистка — решение пользователя." >&2; exit 1; }
+}
+
+doctor() {
+    failed=0
+    (toolchain && "$JAVA_HOME/bin/javac" -version && echo "node $(node --version)") || failed=1
+    if docker info >/dev/null 2>&1; then
+        echo "docker compose $(docker compose version --short)"
+    else
+        echo "Docker не запущен: ./dev verify и стенд работать не будут." >&2
+        failed=1
+    fi
+    if [ "$(git config core.hooksPath || true)" != .githooks ]; then
+        echo "Git-хуки не включены: ./dev setup" >&2
+        failed=1
+    fi
+    # Переменные окружения важнее .env и для compose, и для сервисов.
+    # Без .env это только предупреждение: отдельный клон можно настроить и так.
+    for setting in COMPOSE_PROJECT_NAME=secreate APP_PORT=8100 EMULATOR_PORT=8101 \
+        WEB_PORT=8102 POSTGRES_PORT=8103; do
+        name=${setting%%=*}
+        eval "actual=\${$name-}"
+        expected=$(env_value "$name" .)
+        if [ -z "$actual" ] || [ "$actual" = "${expected:-${setting#*=}}" ]; then
+            continue
+        elif [ -n "$expected" ]; then
+            echo "$name=$actual в окружении, в .env $expected: команды попадут в чужой стенд. Выполните unset $name" >&2
+            failed=1
+        else
+            echo "Предупреждение: $name=$actual в окружении вместо ${setting#*=}. Если это осталось от другой копии, выполните unset $name" >&2
+        fi
+    done
+    for tool in gh gitleaks; do
+        command -v "$tool" >/dev/null || echo "Предупреждение: $tool не установлен." >&2
+    done
+    free=$(free_space)
+    echo "свободно $free ГБ"
+    if [ "$free" -lt 4 ]; then
+        echo "Места мало: новые рабочие копии и сборка образов остановлены." >&2
+        failed=1
+    elif [ "$free" -lt 6 ]; then
+        echo "Предупреждение: места меньше 6 ГБ." >&2
+    fi
+    return "$failed"
+}
+
+env_value() {
+    [ ! -f "$2/.env" ] || sed -n "s/^$1=//p" "$2/.env"
+}
+
+# Рабочие копии лежат рядом с основной, даже если команда вызвана из другой.
+copies_dir() {
+    echo "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")-wt"
+}
+
+worktree() {
+    action=${1:-}
+    [ $# -eq 0 ] || shift
+    case "$action" in
+        add) worktree_add "$@" ;;
+        remove) worktree_remove "$@" ;;
+        list) worktree_list ;;
+        *) echo "./dev worktree add <тип/имя> | remove <имя> | list" >&2; exit 2 ;;
+    esac
+}
+
+worktree_list() {
+    git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r copy; do
+        port=$(env_value APP_PORT "$copy")
+        echo "$(basename "$copy"): ветка $(git -C "$copy" branch --show-current), порты с ${port:-8100}"
+    done
+}
+
+# Занят ли хоть один из четырёх портов, начиная с указанного.
+port_is_busy() {
+    python3 - "$1" <<'PYTHON'
+import socket, sys
+base = int(sys.argv[1])
+for port in range(base, base + 4):
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            sys.exit(0)
+sys.exit(1)
+PYTHON
+}
+
+good_track() {
+    echo "$1" | grep -Eqx '[a-z0-9]+(-[a-z0-9]+)*'
+}
+
+worktree_add() {
+    branch=${1:?укажите ветку, например feat/outbox}
+    # Имя, которое кончается на verify, совпало бы со стендом ./dev verify.
+    track=${branch#*/}
+    if [ "$track" = "$branch" ] || ! good_track "${branch%%/*}" || ! good_track "$track" ||
+        [ "${track%verify}" != "$track" ]; then
+        echo "Нужна ветка вида тип/имя: строчная латиница, цифры, дефис; имя не кончается на verify." >&2
+        exit 1
+    fi
+    copy=$(copies_dir)/$track
+    [ ! -e "$copy" ] || { echo "Уже есть: $copy" >&2; exit 1; }
+    require_space
+
+    # Порты заняты, только когда записан .env: без блокировки две копии,
+    # создаваемые одновременно, получили бы одинаковые.
+    lock=$(git rev-parse --path-format=absolute --git-common-dir)/secreate-worktree.lock
+    if ! mkdir "$lock" 2>/dev/null; then
+        echo "Создаётся другая рабочая копия, повторите позже. Если это не так: rmdir $lock" >&2
+        exit 1
+    fi
+    trap 'rmdir "$lock"' EXIT
+    trap 'exit 1' INT TERM
+
+    used=$(git worktree list --porcelain | sed -n 's/^worktree //p' |
+        while IFS= read -r other; do env_value APP_PORT "$other"; done)
+    base=
+    for slot in 1 2 3 4 5 6 7 8 9; do
+        port=$((8100 + slot * 10))
+        if ! echo "$used" | grep -qx "$port" && ! port_is_busy "$port"; then
+            base=$port
+            break
+        fi
+    done
+    [ -n "$base" ] || { echo "Свободных портов нет, удалите ненужную рабочую копию." >&2; exit 1; }
+
+    git fetch -q origin
+    git worktree add -q --no-track -b "$branch" "$copy" origin/main
+    cat >"$copy/.env" <<TEXT
+COMPOSE_PROJECT_NAME=secreate-$track
+APP_PORT=$base
+EMULATOR_PORT=$((base + 1))
+WEB_PORT=$((base + 2))
+POSTGRES_PORT=$((base + 3))
+TEXT
+    # Текста задания нет в git, а агенту в новой копии он нужен.
+    task=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/docs/TASK.md
+    [ ! -f "$task" ] || cp "$task" "$copy/docs/TASK.md"
+    echo "$copy: ветка $branch, порты $base-$((base + 3))"
+    if docker volume inspect "secreate-${track}_postgres" >/dev/null 2>&1; then
+        echo "Предупреждение: от прошлой копии с этим именем остался том secreate-${track}_postgres, стенд возьмёт данные из него." >&2
+    fi
+}
+
+# Журналы сессий лежат вне рабочей копии и остаются. Том и образы тоже:
+# любая очистка Docker — решение пользователя.
+worktree_remove() {
+    track=${1:?укажите имя рабочей копии}
+    copy=$(copies_dir)/$track
+    # Путь вроде ../secreate привёл бы к остановке чужого стенда.
+    if ! good_track "$track" || ! git worktree list --porcelain | grep -qFx "worktree $copy"; then
+        echo "Нет рабочей копии $track, список: ./dev worktree list" >&2
+        exit 1
+    fi
+    [ "$(cd "$copy" && pwd -P)" != "$(pwd -P)" ] || { echo "Запустите команду из другой рабочей копии." >&2; exit 1; }
+    if [ -n "$(git -C "$copy" status --porcelain)" ]; then
+        echo "Копия $track оставлена: в ней есть незакоммиченные изменения." >&2
+        exit 1
+    fi
+    branch=$(git -C "$copy" branch --show-current)
+    if [ -z "$branch" ]; then
+        echo "Копия $track оставлена: она не на ветке, её коммиты могли бы потеряться." >&2
+        exit 1
+    fi
+    project=$(env_value COMPOSE_PROJECT_NAME "$copy")
+    project=${project:-secreate-$track}
+    docker compose -p "$project" -f "$copy/compose.yaml" --project-directory "$copy" down
+    git worktree remove "$copy"
+    rmdir "$(copies_dir)" 2>/dev/null || true
+    echo "Копия $track удалена, ветка $branch осталась."
+    if docker volume inspect "${project}_postgres" >/dev/null 2>&1; then
+        echo "Остались данные. С разрешения пользователя: docker volume rm ${project}_postgres"
+    fi
+    images=
+    for service in app emulator web verify-app verify-emulator verify-web; do
+        if docker image inspect "$project-$service" >/dev/null 2>&1; then images="$images $project-$service"; fi
+    done
+    [ -z "$images" ] || echo "Остались образы. С разрешения пользователя: docker image rm$images"
+}
+
 # Поднимает стенд с нуля под отдельным именем и на свободных портах,
 # работающий стенд не затрагивает.
 smoke() {
-    COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-secreate}-verify
+    # .env важнее окружения: одно имя на две копии столкнуло бы их проверки.
+    project=$(env_value COMPOSE_PROJECT_NAME .)
+    COMPOSE_PROJECT_NAME=${project:-${COMPOSE_PROJECT_NAME:-secreate}}-verify
     COMPOSE_FILE=compose.yaml:ops/compose.verify.yaml
     APP_PORT=0 EMULATOR_PORT=0 WEB_PORT=0 POSTGRES_PORT=0
     export COMPOSE_PROJECT_NAME COMPOSE_FILE APP_PORT EMULATOR_PORT WEB_PORT POSTGRES_PORT
     trap 'docker compose down >/dev/null 2>&1' EXIT
     trap 'exit 1' INT TERM
-    docker compose build --quiet
+    # --quiet скрыл бы и причину падения, поэтому вывод копится и показывается при сбое.
+    log=$(mktemp)
+    if ! docker compose --progress plain build >"$log" 2>&1; then
+        tail -n 60 "$log" >&2
+        rm -f "$log"
+        exit 1
+    fi
+    rm -f "$log"
     if ! docker compose up -d --wait >/dev/null 2>&1; then
         docker compose ps -a >&2
         docker compose logs --tail 50 >&2
@@ -215,6 +415,8 @@ case "$command" in
     check) check ;;
     fix) fix ;;
     verify) verify ;;
+    doctor) doctor ;;
+    worktree) worktree "$@" ;;
     commits) ./tools/check-commits.sh "$@" ;;
     ci) ci "$@" ;;
     merge) merge "$@" ;;
