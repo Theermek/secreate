@@ -161,7 +161,7 @@ class BuildTest(TempCase):
         self.assertEqual(session["capture"], "backfill")
         self.assertEqual(session["tokens"]["output"], 15)
         self.assertEqual(session["tool_calls"], {"Bash": 1})
-        self.assertEqual(session["human_prompts"], 1)
+        self.assertEqual([a["kind"] for a in session["human_actions"]], ["message"])
         self.assertEqual(session["models"], ["claude-haiku-5-5"])
         self.assertIsNone(session["cost"])
         self.assertRegex(session["started_at"], r"[+-]\d\d:\d\d$")
@@ -178,6 +178,58 @@ class BuildTest(TempCase):
         self.assertEqual((agent["parent_id"], agent["kind"], agent["status"], agent["task"]),
                          (SID, "test", "ended", "d"))
         self.assertEqual(found[SID]["tokens"]["output"], 15)
+
+    def test_every_kind_of_human_action_is_counted(self):
+        def call(tool_id, name):
+            return {"type": "assistant", "message": {"id": tool_id, "content": [
+                {"type": "tool_use", "id": tool_id, "name": name}]}}
+
+        def result(tool_id, error=False, **extra):
+            return {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": tool_id, "is_error": error}]}, **extra}
+
+        def queued(kind):
+            return {"type": "attachment", "attachment": {"type": "queued_command",
+                                                         "origin": {"kind": kind}}}
+
+        write_jsonl(self.slug / f"{SID}.jsonl", [
+            {"type": "user", "origin": {"kind": "human"}, "message": {"content": "hi"}},
+            call("q", "AskUserQuestion"), result("q"),
+            call("p1", "ExitPlanMode"), result("p1", True, toolDenialKind="user-rejected"),
+            call("p2", "ExitPlanMode"), result("p2"),
+            {"type": "user", "message": {"content": "<bash-input>ls</bash-input>"}},
+            {"type": "user", "message": {"content": "<bash-stdout>x</bash-stdout>"}},
+            call("b1", "Bash"), result("b1", True, toolDenialKind="user-rejected"),
+            call("b2", "Bash"), result("b2", True),
+            queued("human"), queued("task-notification"),
+        ])
+        actions = self.build()[1][SID]["human_actions"]
+        self.assertEqual([a["kind"] for a in actions],
+                         ["message", "answer", "plan_rejected", "plan_approved",
+                          "shell_command", "tool_rejected", "message"])
+
+    def test_agents_known_only_from_events_are_not_lost(self):
+        self.transcript()
+        self.register(
+            SID, {"ts": sessions.now(), "event": "SessionStart"},
+            {"ts": sessions.now(), "event": "SubagentStop", "agent_id": "int", "agent_type": ""},
+            {"ts": sessions.now(), "event": "SubagentStart", "agent_id": "lost",
+             "agent_type": "Explore"})
+        registry, found = self.build()
+        self.assertEqual((found["int"]["type"], found["int"]["parent_id"]), ("internal", SID))
+        self.assertIsNone(found["int"]["started_at"])
+        self.assertIsNone(found["int"]["tokens"])
+        self.assertEqual(found["lost"]["type"], "subagent")
+        self.assertEqual(registry["problems"]["subagents_without_transcript"], ["lost"])
+
+    def test_committed_files_are_listed(self):
+        self.transcript()
+        self.register(SID)
+        for name in ("a.txt", "имя.txt"):
+            (self.repo / name).write_text("x")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "feat: files", CLAUDE_CODE_SESSION_ID=SID)
+        self.assertEqual(self.build()[1][SID]["files_committed"], ["a.txt", "имя.txt"])
 
     def test_resumed_session_keeps_both_runs(self):
         self.transcript()

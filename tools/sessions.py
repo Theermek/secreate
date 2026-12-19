@@ -35,6 +35,7 @@ TOKEN_FIELDS = {
 }
 SESSION_ID = re.compile(r"[0-9a-fA-F-]{36}")
 COST_NOTE = "недоступно: журнал Claude Code не содержит стоимости"
+INTERNAL_NOTE = "служебный вызов Claude Code: журнала нет, модель и токены недоступны"
 
 
 def now():
@@ -135,11 +136,39 @@ def cmd_note(args):
 
 # --- build ------------------------------------------------------------------
 
+def human_action(row, blocks, tools):
+    """Вид вмешательства человека в строке журнала или None.
+
+    Сообщением считается не всё: ответы в диалогах, решения по плану и
+    команды через «!» журнал хранит в строках другого вида.
+    """
+    attachment = row.get("attachment") or {}
+    if attachment.get("type") == "queued_command":
+        return "message" if (attachment.get("origin") or {}).get("kind") == "human" else None
+    if row.get("type") != "user":
+        return None
+    if (row.get("origin") or {}).get("kind") == "human":
+        return "message"
+    content = (row.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return "shell_command" if content.startswith("<bash-input>") else None
+    result = next((b for b in blocks if b.get("type") == "tool_result"), {})
+    tool = tools.get(result.get("tool_use_id"))
+    rejected = row.get("toolDenialKind") == "user-rejected"
+    if tool == "ExitPlanMode" and (rejected or not result.get("is_error")):
+        return "plan_rejected" if rejected else "plan_approved"
+    if rejected:
+        return "tool_rejected"
+    if tool == "AskUserQuestion" and not result.get("is_error"):
+        return "answer"
+    return None
+
+
 def transcript_stats(path):
     """Сводка по журналу одной сессии или одного сабагента."""
     times, models, versions, branches = [], set(), set(), set()
     usage, tools, tool_errors = {}, {}, 0
-    prompts = denials = active_ms = 0
+    actions, active_ms = [], 0
     title = None
     for row in read_lines(path):
         if row.get("timestamp"):
@@ -167,11 +196,11 @@ def transcript_stats(path):
                 if block.get("type") == "tool_use":
                     tools[block.get("id")] = block.get("name")
         elif kind == "user":
-            if (row.get("origin") or {}).get("kind") == "human":
-                prompts += 1
-            if row.get("toolDenialKind"):
-                denials += 1
             tool_errors += sum(1 for b in blocks if b.get("is_error"))
+        action = human_action(row, blocks, tools)
+        if action:
+            actions.append({"at": local_time(row.get("timestamp")), "kind": action,
+                            "uuid": row.get("uuid")})
     by_tool = {}
     for name in tools.values():
         by_tool[name] = by_tool.get(name, 0) + 1
@@ -190,8 +219,7 @@ def transcript_stats(path):
         "active_ms": active_ms or None,
         "tool_calls": dict(sorted(by_tool.items())),
         "tool_errors": tool_errors,
-        "human_prompts": prompts,
-        "human_denials": denials,
+        "human_actions": actions,
     }
 
 
@@ -285,6 +313,31 @@ def build_subagents(session_id, transcript, events, notes, kind):
                       capture="hooks" if agent_id in seen else "backfill",
                       status="ended" if finished else "unknown", transcript=str(path))
         yield record
+    yield from build_untracked_agents(session_id, transcript, events, kind)
+
+
+def build_untracked_agents(session_id, transcript, events, kind):
+    """Агенты, о которых известно только из событий: журнала на диске нет."""
+    agents = {}
+    for event in events:
+        if event.get("agent_id"):
+            agents.setdefault(event["agent_id"], []).append(event)
+    folder = transcript.parent / session_id / "subagents"
+    for agent_id, rows in agents.items():
+        if (folder / f"agent-{agent_id}.jsonl").is_file():
+            continue
+        agent_type = next((e["agent_type"] for e in rows if e.get("agent_type")), None)
+        record = base_record(agent_id, session_id, transcript_stats(Path()), [{"kind": kind}])
+        record.update(
+            type="subagent" if agent_type else "internal", agent_type=agent_type,
+            capture="hooks", transcript=None,
+            # Для служебного вызова известен только конец, начало не выдумывается.
+            started_at=next((e["ts"] for e in rows if e["event"] != "SubagentStop"), None),
+            ended_at=rows[-1]["ts"],
+            status="ended" if rows[-1]["event"] == "SubagentStop" else "unknown")
+        if not agent_type:
+            record["comments"].append(INTERNAL_NOTE)
+        yield record
 
 
 def read_meta(path):
@@ -296,14 +349,17 @@ def read_meta(path):
 
 def commits(repo):
     """Коммиты всех веток с трейлерами сессий."""
-    fmt = "%H%x1f%cI%x1f%s%x1f%(trailers:key=Claude-Session,valueonly,separator=%x2C)" \
-          "%x1f%(trailers:key=Manual-Edit,valueonly,separator=%x2C)%x1e"
-    for row in git("log", "--all", "--reverse", f"--format={fmt}", cwd=repo).split("\x1e"):
+    fmt = "%x1e%H%x1f%cI%x1f%s%x1f%(trailers:key=Claude-Session,valueonly,separator=%x2C)" \
+          "%x1f%(trailers:key=Manual-Edit,valueonly,separator=%x2C)%x1f"
+    log = git("-c", "core.quotePath=false", "log", "--all", "--reverse", "--name-only",
+              f"--format={fmt}", cwd=repo)
+    for row in log.split("\x1e"):
         if row.strip():
-            sha, date, subject, sessions, manual = row.strip("\n").split("\x1f")
+            sha, date, subject, sessions, manual, files = row.split("\x1f")
             yield {"sha": sha, "date": date, "subject": subject,
                    "sessions": [s.strip() for s in sessions.split(",") if s.strip()],
-                   "manual_edit": manual.strip() == "true"}
+                   "manual_edit": manual.strip() == "true",
+                   "files": [name for name in files.split("\n") if name]}
 
 
 def find_transcripts(projects, checkout, events):
@@ -334,12 +390,15 @@ def build_registry(data, projects, checkout, alive=process_alive):
         session = build_session(session_id, transcript, rows, notes.get(session_id, []), alive)
         records.append(session)
         records.extend(build_subagents(session_id, transcript, rows, notes, session["kind"]))
-    records.sort(key=lambda r: datetime.fromisoformat(r["started_at"] or now()))
+    records.sort(key=lambda r: datetime.fromisoformat(r["started_at"] or r["ended_at"] or now()))
 
     history = list(commits(checkout))
     known = {r["id"] for r in records}
     for record in records:
-        record["commits"] = [c["sha"] for c in history if record["id"] in c["sessions"]]
+        own = [c for c in history if record["id"] in c["sessions"]]
+        record["commits"] = [c["sha"] for c in own]
+        # Файлы создаются и через Bash, поэтому счётчик Write их число не показывает.
+        record["files_committed"] = sorted({name for c in own for name in c["files"]})
     return {
         "generated_at": now(),
         "sessions": records,
@@ -349,6 +408,8 @@ def build_registry(data, projects, checkout, alive=process_alive):
                 c["sha"] for c in history if not c["sessions"] and not c["manual_edit"]],
             "commits_with_unknown_session": [
                 c["sha"] for c in history if set(c["sessions"]) - known],
+            "subagents_without_transcript": [
+                r["id"] for r in records if r["type"] == "subagent" and not r["transcript"]],
             "hook_errors": len(read_lines(data / "hook-errors.jsonl")),
         },
     }
@@ -366,7 +427,9 @@ def cmd_build(_args):
     for s in registry["sessions"]:
         output = (s["tokens"] or {}).get("output", "-")
         print(f"{s['id'][:8]:8}  {s['type']:8}  {s['kind']:4}  {s['status']:11}  "
-              f"{s['capture']:14}  out={output!s:7}  commits={len(s['commits'])}  {s['task'] or ''}")
+              f"{s['capture']:14}  out={output!s:7}  commits={len(s['commits'])}  "
+              f"files={len(s['files_committed'])}  human={len(s['human_actions'])}  "
+              f"{s['task'] or ''}")
     print(f"problems: {json.dumps(registry['problems'], ensure_ascii=False)}")
     print(target)
     return 0
