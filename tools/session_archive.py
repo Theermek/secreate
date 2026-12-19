@@ -13,6 +13,7 @@ import tempfile
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 import sessions
 
@@ -27,18 +28,34 @@ KEPT_ATTACHMENTS = {
 # По этим полям строки связаны между собой, поэтому они остаются и у вырезанных.
 ENVELOPE = ("type", "uuid", "parentUuid", "logicalParentUuid", "sessionId", "agentId",
             "timestamp", "isSidechain", "version")
-DROPPED_KEYS = {"signature", "account", "accountUuid", "organizationUuid", "credential", "betas"}
+ACCOUNT_KEYS = ("accountUuid", "organizationUuid")
+DROPPED_KEYS = {"signature", "account", "credential", "betas", *ACCOUNT_KEYS}
+HEADER_KEYS = {"cookie", "set-cookie", "authorization"}
 THINKING = {"thinking", "redacted_thinking"}
+# Проблемы, которые исправляются. Остальные (пропавший журнал, прошлый сбой хука)
+# задним числом не исправить: они остаются в реестре и названы в README архива.
+BLOCKING = ("sessions_without_outcome", "commits_without_trailer", "commits_with_unknown_session")
 
 EMAIL = re.compile(r"[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+# Журнал, прочитанный агентом, лежит внутри строки как JSON с экранированными
+# кавычками. Значение кончается кавычкой того же уровня экранирования или обрывом.
+NESTED = re.compile(r'(?P<e>\\*)"(?P<key>thinking|signature|accountUuid|organizationUuid)(?P=e)"'
+                    r'(?P<sep>\s*:\s*)(?P=e)"(?P<value>.+?)(?:(?<!\\)(?P=e)"|\Z)', re.S)
+NESTED_LEFT = re.compile(r'\\*"(?:thinking|signature|accountUuid|organizationUuid)\\*"\s*:\s*'
+                         r'\\*"(?!\[удалено)[^"\\]')
+HEADER_LEFT = re.compile(r"(?i)\b(?:(?:set-)?cookie|authorization)\\*[\"']?\s*:\s*\\*[\"']?"
+                         r"(?!\[удалено)[^\s\"'\\]")
 SECRETS = (
     ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*"
                                r"PRIVATE KEY-----|\Z)", re.S)),
     ("token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[\w-]{20,}"
                          r"|xox[a-z]-[\w-]{10,}|(?:AKIA|ASIA)[A-Z0-9]{16}|npm_[A-Za-z0-9]{30,}"
                          r"|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*)")),
-    ("header", re.compile(r"(?i)\b(?:(?:set-)?cookie|authorization)\s*:\s*[^\s\"'][^\n\"']*")),
+    ("header", re.compile(r"(?i)\b(?:(?:set-)?cookie|authorization)\\*[\"']?\s*:\s*\\*[\"']?"
+                          r"[^\s\"'\\][^\n\"'\\]*")),
     ("url_password", re.compile(r"(?<=://)[^\s/:@\"']+:[^\s/@\"']+(?=@)")),
+    # Картинку ни шаблоны, ни gitleaks не прочитают.
+    ("binary", re.compile(r"[A-Za-z0-9+/]{400,}={0,2}")),
 )
 
 
@@ -48,8 +65,32 @@ class LeakFound(Exception):
 
 def public_email(address):
     local, _, domain = address.lower().rpartition("@")
-    return (local.endswith(("noreply", "git")) or domain == "users.noreply.github.com"
-            or domain in ("example.com", "example.org"))
+    return (local in ("git", "noreply", "no-reply")
+            or domain in ("users.noreply.github.com", "example.com", "example.org"))
+
+
+def private_email(match):
+    r"""Личный ли адрес. В экранированном тексте перед ним стоит «\n», и буква
+    из этой пары попадает в совпадение."""
+    address = match.group()
+    if public_email(address):
+        return False
+    escaped = match.string[:match.start()].endswith("\\") and address[0] in "nrt"
+    return not (escaped and public_email(address[1:]))
+
+
+def spellings(term):
+    """Слово и то, как оно выглядит внутри JSON с экранированием."""
+    return {term, json.dumps(term)[1:-1]}
+
+
+def account_ids(paths):
+    """Идентификаторы аккаунта из самих журналов: их убираем отовсюду."""
+    found = set()
+    for path in paths:
+        for row in sessions.read_lines(path):
+            found.update(row[key] for key in ACCOUNT_KEYS if isinstance(row.get(key), str))
+    return {value for value in found if value}
 
 
 class Cleaner:
@@ -58,7 +99,9 @@ class Cleaner:
     def __init__(self, home, terms):
         self.home = str(home)
         self.slug = re.sub(r"[^A-Za-z0-9]", "-", self.home)
+        terms = {spelling for term in terms for spelling in spellings(term)}
         self.terms = [t.lower() for t in terms]
+        self.paths = (self.home, quote(self.home, safe=""), self.slug)
         # Длинные раньше: короткое слово может быть началом длинного.
         ordered = sorted(terms, key=len, reverse=True)
         self.term_pattern = re.compile("|".join(map(re.escape, ordered)), re.I) if terms else None
@@ -66,6 +109,7 @@ class Cleaner:
         self.removed_rows = Counter()
 
     def text(self, value):
+        value = NESTED.sub(self._nested, value)
         for name, pattern in SECRETS:
             value, hits = pattern.subn(f"[удалено: {name}]", value)
             self.counts[name] += hits
@@ -73,16 +117,25 @@ class Cleaner:
         if self.term_pattern:
             value, hits = self.term_pattern.subn("[удалено]", value)
             self.counts["private_term"] += hits
-        for private, public in ((self.home, "/home/user"), (self.slug, "-home-user")):
+        for private, public in zip(self.paths, ("/home/user", "%2Fhome%2Fuser", "-home-user")):
             self.counts["home_path"] += value.count(private)
             value = value.replace(private, public)
         return value
 
     def _email(self, match):
-        if public_email(match.group()):
+        if not private_email(match):
             return match.group()
         self.counts["email"] += 1
         return "[удалено: email]"
+
+    def _nested(self, match):
+        key, quoted = match["key"], match["e"] + '"'
+        self.counts["thinking" if key in ("thinking", "signature") else "service_field"] += 1
+        return f"{quoted}{key}{quoted}{match['sep']}{quoted}[удалено]{quoted}"
+
+    def path(self, relative):
+        """Имена файлов тоже могут содержать личное."""
+        return Path(*(self.text(part).replace("/", "_") for part in relative.parts))
 
     def value(self, item):
         if isinstance(item, str):
@@ -94,10 +147,16 @@ class Cleaner:
         if item.get("type") in THINKING:
             self.counts["thinking"] += 1
             return {"type": item["type"], "removed": "скрытые рассуждения модели"}
+        if item.get("type") in ("image", "document") and "source" in item:
+            self.counts["binary"] += 1
+            return {"type": item["type"], "removed": "вложение: его содержимое не проверить"}
         result = {}
         for key, inner in item.items():
             if key in DROPPED_KEYS:
                 self.counts["service_field"] += 1
+            elif key.lower() in HEADER_KEYS:
+                self.counts["header"] += 1
+                result[key] = "[удалено: header]"
             else:
                 result[self.text(key)] = self.value(inner)
         return result
@@ -179,9 +238,12 @@ def copy_session(record, root, cleaner, texts, skipped):
                   if p.is_file()]
     copied = {}
     for path, relative in files:
-        target = root / "transcripts" / relative
+        if path.name.endswith(".jsonl.record"):
+            relative = relative.with_suffix("")
+        target = root / "transcripts" / cleaner.path(relative)
+        while target.exists():  # после очистки имена могли совпасть
+            target = target.with_name(f"_{target.name}")
         if path.name.endswith((".jsonl", ".jsonl.record")):
-            target = target.with_name(target.name.replace(".jsonl.record", ".jsonl"))
             rows = [r for r in map(cleaner.row, sessions.read_lines(path)) if r]
             collect_texts(rows, texts)
             write_rows(target, rows)
@@ -214,7 +276,8 @@ def usage_summary(records, at):
                      "note": "от первого запуска агента до сборки архива, вместе с простоями"},
         "active": {"hours": round(sum(r["active_ms"] or 0 for r in records) / 3_600_000, 2),
                    "unknown_for": [r["id"] for r in records if r["active_ms"] is None],
-                   "note": "сумма по сессиям и сабагентам, параллельная работа складывается"},
+                   "note": "сумма по сессиям и сабагентам: параллельная работа и ожидание "
+                           "сабагента внутри хода складываются"},
         "sessions": dict(Counter(f"{r['type']}:{r['kind']}:{r['status']}" for r in records)),
         "tokens": dict(tokens),
         "tokens_unknown_for": [r["id"] for r in records if r["tokens"] is None],
@@ -231,21 +294,29 @@ def usage_summary(records, at):
 def leaks(root, cleaner):
     """Независимая проверка готовых файлов: по сырому тексту и через gitleaks."""
     found = []
-    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+    for order, path in enumerate(sorted(p for p in root.rglob("*") if p.is_file())):
+        lines = path.read_text(encoding="utf-8").split("\n")
         name = path.relative_to(root)
-        for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+        # Строка 0 — само имя файла.
+        for number, line in enumerate([str(name), *lines]):
             lowered = line.lower()
             # Путь сверяется с учётом регистра: /users/<логин> есть и в адресах GitHub.
-            if (cleaner.home in line or cleaner.slug in line
-                    or any(term in lowered for term in cleaner.terms)):
-                found.append(f"{name}:{number}: личное слово или путь")
-            if not all(public_email(a) for a in EMAIL.findall(line)):
-                found.append(f"{name}:{number}: email")
+            checks = (
+                ("личное слово или путь", any(p in line for p in cleaner.paths)
+                 or any(term in lowered for term in cleaner.terms)),
+                ("email", any(map(private_email, EMAIL.finditer(line)))),
+                ("рассуждения или id аккаунта", NESTED_LEFT.search(line)),
+                ("cookie или authorization", HEADER_LEFT.search(line)))
+            # Имя с находкой не печатается: оно само может быть личным.
+            place = f"{name}:{number}" if number else f"имя файла № {order}"
+            found += [f"{place}: {problem}" for problem, hit in checks if hit]
     if not shutil.which("gitleaks"):
         raise LeakFound("gitleaks не установлен, без него архив не проверить")
     report = root.parent / "gitleaks.json"
     result = subprocess.run(
+        # Пометка gitleaks:allow в тексте журнала отключила бы проверку всей строки.
         ["gitleaks", "dir", str(root), "--no-banner", "--redact", "--log-level", "error",
+         "--ignore-gitleaks-allow",
          "--report-format", "json", "--report-path", str(report)],
         capture_output=True, text=True)
     if result.returncode:
@@ -314,9 +385,12 @@ def readme(meta, usage, registry):
 
 
 def run(registry, data, repo, commit, final):
+    # Иначе после отказа рядом остался бы прошлый архив, и сдали бы его.
+    target = data / f"{NAME}.tar.gz"
+    target.unlink(missing_ok=True)
     if final:
         unfinished = [s["id"] for s in registry["sessions"] if s["status"] == "active"]
-        problems = {k: v for k, v in registry["problems"].items() if v}
+        problems = {k: registry["problems"][k] for k in BLOCKING if registry["problems"][k]}
         if unfinished or problems:
             print(f"Итоговый архив не создан. Не завершены: {unfinished}, проблемы: "
                   f"{json.dumps(problems, ensure_ascii=False)}")
@@ -328,7 +402,8 @@ def run(registry, data, repo, commit, final):
     remote = sessions.git("remote", "get-url", "origin", cwd=repo).strip()
     remote = re.sub(r"^git@([^:]+):", r"https://\1/", remote)
 
-    cleaner = Cleaner(Path.home(), read_terms(data))
+    journals = [Path(r["transcript"]) for r in registry["sessions"] if r["transcript"]]
+    cleaner = Cleaner(Path.home(), {*read_terms(data), *account_ids(journals)})
     with tempfile.TemporaryDirectory() as draft:
         root = Path(draft) / NAME
         texts, skipped, copied = {}, [], {}
@@ -367,7 +442,6 @@ def run(registry, data, repo, commit, final):
         if found:
             shown = "\n".join(found[:30])
             raise LeakFound(f"Архив не создан, найдено {len(found)}:\n{shown}")
-        target = data / f"{NAME}.tar.gz"
         packed = Path(draft) / target.name
         with tarfile.open(packed, "w:gz") as tar:
             tar.add(root, NAME, filter=anonymous)

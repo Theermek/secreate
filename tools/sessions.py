@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 import traceback
 from datetime import datetime
 from pathlib import Path
@@ -227,7 +228,7 @@ def transcript_stats(path):
     models, versions, branches = set(), set(), set()
     usage, tools, tool_errors = {}, {}, 0
     actions, active_ms = [], 0
-    title = last_words = None
+    title = last_words = report = None
     rows = read_lines(path)
     times = work_times(rows)
     for row in rows:
@@ -255,7 +256,7 @@ def transcript_stats(path):
                     tools[block.get("id")] = block.get("name")
                     # Так сабагент возвращает отчёт, обычного текста в конце нет.
                     if block.get("name") == "SubagentHandback":
-                        last_words = (block.get("input") or {}).get("message") or last_words
+                        report = (block.get("input") or {}).get("message") or report
                 elif block.get("type") == "text":
                     last_words = block.get("text") or last_words
         elif kind == "user":
@@ -284,6 +285,7 @@ def transcript_stats(path):
         "tool_errors": tool_errors,
         "human_actions": actions,
         "last_words": last_words,
+        "report": report,
         "cost": session_cost(rows),
     }
 
@@ -415,7 +417,7 @@ def capture_mode(events):
 
 def base_record(session_id, parent, stats, notes):
     record = {"id": session_id, "parent_id": parent, "tool": "Claude Code", **stats}
-    del record["last_words"]
+    del record["last_words"], record["report"]
     record.update(kind="work", task=stats["title"], outcome=None, comments=[])
     for note in notes:
         record.update({k: note[k] for k in ("kind", "task", "outcome") if note.get(k)})
@@ -428,12 +430,16 @@ def base_record(session_id, parent, stats, notes):
     return record
 
 
-def subagent_record(agent_id, session_id, stats, notes):
-    """Запись сабагента: исход по умолчанию — начало его собственного отчёта."""
+def subagent_record(agent_id, session_id, stats, notes, finished=False):
+    """Запись сабагента: исход по умолчанию — начало его собственного отчёта.
+
+    У прерванного отчёта нет, и последняя фраза на полпути исходом не считается.
+    Обрезка идёт по словам: от половины адреса или ключа очистка архива не спасёт.
+    """
     record = base_record(agent_id, session_id, stats, notes)
-    if not record["outcome"] and stats["last_words"]:
-        words = " ".join(stats["last_words"].split())
-        record["outcome"] = words if len(words) <= 300 else words[:300] + "…"
+    report = stats["report"] or (stats["last_words"] if finished else None)
+    if not record["outcome"] and report:
+        record["outcome"] = textwrap.shorten(report, 300, placeholder=" …")
         record["outcome_source"] = "transcript"
     record["cost"], record["cost_note"] = None, COST_IN_PARENT
     return record
@@ -468,10 +474,10 @@ def build_subagents(session_id, transcript, events, notes, kind):
         own_notes = [{"kind": kind}, *notes.get(agent_id, [])]
         stats = transcript_stats(path)
         runs = agent_runs(agent_id, events, work_times(read_lines(path)))
-        record = subagent_record(agent_id, session_id, stats, own_notes)
-        record["task"] = record["task"] or meta.get("description")
         hooked = agent_id in seen
         finished = bool(runs and runs[-1]["ended_at"]) if hooked else meta.get("finished")
+        record = subagent_record(agent_id, session_id, stats, own_notes, finished)
+        record["task"] = record["task"] or meta.get("description")
         record.update(type="subagent", session_id=session_id, agent_type=meta.get("agentType"),
                       capture="hooks" if hooked else "backfill", runs=runs,
                       active_ms=active_time(runs),

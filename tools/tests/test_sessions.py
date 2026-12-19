@@ -399,6 +399,24 @@ class BuildTest(TempCase):
         agent = self.build()[1]["abc"]
         self.assertEqual((agent["outcome"], agent["outcome_source"]), ("принято", "note"))
 
+    def test_interrupted_subagent_has_no_invented_outcome(self):
+        self.transcript()
+        said = {"type": "assistant", "timestamp": "2026-01-01T00:00:08.000Z", "message": {
+            "id": "c1", "content": [{"type": "text", "text": "Сейчас посмотрю файл"}]}}
+        self.subagent("abc", said)
+        registry, found = self.build()
+        self.assertIsNone(found["abc"]["outcome"])
+        self.assertIn("abc", registry["problems"]["sessions_without_outcome"])
+        meta = self.slug / SID / "subagents/agent-abc.meta.json"
+        meta.write_text('{"finished": true}')
+        self.assertEqual(self.build()[1]["abc"]["outcome"], "Сейчас посмотрю файл")
+
+    def test_long_outcome_is_cut_between_words(self):
+        stats = sessions.transcript_stats(self.tmp / "нет")
+        stats["report"] = "а" * 290 + " someone@private.test и дальше"
+        outcome = sessions.subagent_record("abc", SID, stats, [])["outcome"]
+        self.assertEqual(outcome, "а" * 290 + " …")
+
     def test_committed_files_are_listed(self):
         self.transcript()
         self.register(SID)

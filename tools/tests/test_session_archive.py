@@ -40,7 +40,17 @@ class ArchiveTest(TempCase):
                     [assistant("c1", "2026-01-01T00:00:06.000Z", 7)])
         results = self.folder / SID / "tool-results"
         results.mkdir()
-        (results / "big.txt").write_text(f"{HOME}/x {TOKEN}", encoding="utf-8")
+        # Агент читал журнал: записи лежат внутри строк, на разной глубине.
+        raw = json.dumps({"type": "thinking", "thinking": 'тайный "ход" мысли',
+                          "signature": "podpis", "accountUuid": "acc-1", "note": "видно"},
+                         ensure_ascii=False)
+        (results / "big.txt").write_text("\\n".join((
+            f"{HOME}/x {TOKEN}", raw, json.dumps(raw, ensure_ascii=False), "свободно acc-1",
+            json.dumps("другой-проект"), HOME.replace("/", "%2F"),
+            "{'Cookie': 'sid=qwerty'}", '\\"Authorization\\": \\"Bearer xyz123\\"',
+            "noreply@anthropic.com legit@mail.test",
+            raw[:raw.index("мысли")])), encoding="utf-8")
+        (results / "другой-проект.txt").write_text("x", encoding="utf-8")
 
     def gitleaks(self, body):
         path = self.tools / "gitleaks"
@@ -67,8 +77,10 @@ class ArchiveTest(TempCase):
             {"type": "session-owner", "accountUuid": "acc-1", "sessionId": SID},
             row("u5", "u4", type="user", accountUuid="acc-1",
                 permissionDecision={"decision": "accept", "source": "user_temporary"},
-                toolUseResult={f"{HOME}/a.txt": "noreply@anthropic.com"},
-                message={"content": [{"type": "tool_result", "tool_use_id": "t1",
+                toolUseResult={f"{HOME}/a.txt": "noreply@anthropic.com",
+                               "headers": {"Cookie": "sid=qwerty"}, "base64": "QUJD" * 200},
+                message={"content": [{"type": "image", "source": {"data": "снимок"}},
+                                     {"type": "tool_result", "tool_use_id": "t1",
                                       "content": f"https://u:{'pw' * 4}@host.test {HOME}"}]}),
             {"type": "cost-state", "totalCostUSD": 0.5, "modelUsage": {}},
         ]
@@ -94,12 +106,16 @@ class ArchiveTest(TempCase):
         self.assertEqual(self.archive(), 0)
         files = self.contents()
         for name, text in files.items():
-            for secret in (*PRIVATE, "xyz123", "pw" * 4):
-                self.assertNotIn(secret.lower(), text.lower(), name)
+            for secret in (*PRIVATE, "xyz123", "pw" * 4, "qwerty", "QUJDQUJD", "снимок", "мысли",
+                           "legit@", "%2FUsers", json.dumps("другой")[1:-1]):
+                self.assertNotIn(secret.lower(), f"{name}\n{text}".lower(), name)
         self.assertIn("noreply@anthropic.com", files[f"transcripts/{SID}.jsonl"])
+        big = files[f"transcripts/{SID}/tool-results/big.txt"]
+        self.assertIn("\\nnoreply@anthropic.com", big)
+        self.assertEqual(big.count("видно"), 2)  # соседние поля не пострадали
         counted = json.loads(files["redaction.json"])
         for rule in ("token", "email", "private_key", "header", "url_password", "thinking",
-                     "private_term", "home_path", "service_field"):
+                     "private_term", "home_path", "service_field", "binary"):
             self.assertGreater(counted["replaced"][rule], 0, rule)
         self.assertEqual(counted["removed_rows"], {
             "attachment:session_context": 1, "new-kind": 1, "session-owner": 1})
@@ -133,7 +149,26 @@ class ArchiveTest(TempCase):
         self.assertEqual(before, {p: p.read_bytes() for p in self.projects.rglob("*")
                                   if p.is_file()})
 
+    def test_own_check_sees_each_kind_of_leak(self):
+        cleaner = session_archive.Cleaner(HOME, ["другой-проект"])
+        root = self.tmp / "ready"
+        root.mkdir()
+        for text in (MAIL, HOME, "Другой-Проект", '{\\"thinking\\": \\"мысль\\"}',
+                     '"accountUuid":"1f"', "Cookie: sid=1", "'Authorization': 'Basic x'"):
+            (root / "a.txt").write_text(text, encoding="utf-8")
+            self.assertEqual(len(self.leaks(root, cleaner)), 1, text)
+        (root / "a.txt").write_text(cleaner.text("Cookie: sid=1"), encoding="utf-8")
+        self.assertEqual(self.leaks(root, cleaner), [])
+        (root / "другой-проект.txt").write_text("", encoding="utf-8")
+        self.assertIn("имя файла", self.leaks(root, cleaner)[0])
+
+    def leaks(self, root, cleaner):
+        with mock.patch.dict(os.environ, {"PATH": f"{self.tools}:{os.environ['PATH']}"}):
+            return session_archive.leaks(root, cleaner)
+
     def test_finding_leaves_no_archive(self):
+        self.archive()
+        self.assertTrue(self.target.exists())  # прошлый архив тоже не должен остаться
         self.gitleaks("""while [ $# -gt 0 ]; do [ "$1" != --report-path ] || out=$2; shift; done
 echo '[{"File": "/x/a.jsonl", "StartLine": 3, "RuleID": "some-key"}]' >"$out"; exit 1""")
         with self.assertRaisesRegex(session_archive.LeakFound, "a.jsonl:3: gitleaks some-key"):
@@ -163,4 +198,6 @@ echo '[{"File": "/x/a.jsonl", "StartLine": 3, "RuleID": "some-key"}]' >"$out"; e
                       {"ts": sessions.now(), "event": "SessionEnd"})
         write_jsonl(self.data / "notes.jsonl", [{"session_id": s, "outcome": "готово"}
                                                 for s in (SID, "abc")])
+        # Прошлый сбой хука не исправить, он описан в архиве и не мешает.
+        write_jsonl(self.data / "hook-errors.jsonl", [{"error": "x"}])
         self.assertEqual(self.archive("--final"), 0)
