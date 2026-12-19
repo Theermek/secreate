@@ -8,6 +8,7 @@ usage() {
 ./dev setup        включить git-хуки после клонирования
 ./dev check        линтеры и быстрые тесты
 ./dev commits      проверить историю: формат, трейлеры, личная почта
+./dev ci [коммит]  дождаться CI отправленного коммита, по умолчанию HEAD
 ./dev merge <PR>   влить принятый PR и проверить историю main
 TEXT
 }
@@ -27,6 +28,24 @@ check() {
     done
     python3 -m json.tool .claude/settings.json >/dev/null
     python3 -m unittest discover -s tools/tests
+}
+
+# Ждёт CI именно для этого коммита: последний запуск ветки может оказаться
+# прошлым, а новый GitHub регистрирует с задержкой.
+ci() {
+    sha=$(git rev-parse --verify "${1:-HEAD}^{commit}")
+    run=
+    attempt=0
+    while [ -z "$run" ] && [ "$attempt" -lt 30 ]; do
+        [ "$attempt" = 0 ] || sleep 2
+        attempt=$((attempt + 1))
+        run=$(gh run list --commit "$sha" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+    done
+    [ -n "$run" ] || { echo "CI для $sha не запустился за минуту." >&2; exit 1; }
+    gh run watch "$run" --interval 5 >/dev/null
+    result=$(gh run view "$run" --json conclusion,url --jq '.conclusion + " " + .url')
+    echo "CI ${sha}: $result"
+    [ "${result%% *}" = success ]
 }
 
 # Запускается только после явного «принимаю». Адрес автора задан прямо:
@@ -57,6 +76,7 @@ case "$command" in
     setup) setup ;;
     check) check ;;
     commits) ./tools/check-commits.sh "$@" ;;
+    ci) ci "$@" ;;
     merge) merge "$@" ;;
     *) usage; [ -z "$command" ] || exit 2 ;;
 esac
