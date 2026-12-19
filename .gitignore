@@ -1,0 +1,23 @@
+# Текст задания не публикуется
+/docs/TASK.md
+
+# ОС и IDE
+.DS_Store
+.idea/
+*.iml
+
+# Сборка
+target/
+build/
+dist/
+node_modules/
+__pycache__/
+
+# Локальные настройки и секреты
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+
+# Архивы и журналы сессий хранятся вне репозитория
+agent-sessions*
