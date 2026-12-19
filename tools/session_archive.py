@@ -301,7 +301,7 @@ def usage_summary(records, at):
         "tool_calls": dict(sorted(tools.items())),
         "tool_errors": sum(r["tool_errors"] for r in records),
         "cost": {"amount": round(sum(r["cost"]["amount"] for r in priced), 4), "currency": "USD",
-                 "note": sessions.COST_NOTE,
+                 "basis": sessions.COST_BASIS,
                  "incomplete_for": [r["id"] for r in priced if not r["cost"]["complete"]],
                  "unknown_for": [r["id"] for r in main if not r["cost"]]},
         "human_actions": dict(Counter(a["kind"] for r in records for a in r["human_actions"])),
@@ -377,7 +377,7 @@ def leaks(root, cleaner):
 def readme(meta, usage, registry):
     cost, problems = usage["cost"], {k: v for k, v in registry["problems"].items() if v}
     unfinished = [s["id"] for s in registry["sessions"] if s["status"] == "active"]
-    partial = cost["incomplete_for"] + cost["unknown_for"]
+    partial, basis = cost["incomplete_for"] + cost["unknown_for"], cost["basis"]
     return f"""# Архив агентских сессий
 
 - Репозиторий: {meta['repository']}
@@ -413,8 +413,11 @@ def readme(meta, usage, registry):
 ## Объём
 
 - Календарно {usage['calendar']['hours']} ч, работа агентов в сумме {usage['active']['hours']} ч.
-- Стоимость {cost['amount']} USD: {cost['note']}.
-- Стоимость неполна или неизвестна для: {', '.join(partial) or 'нет таких'}.
+- Стоимость, **оценка**: {cost['amount']} USD. Её {basis['method']}.
+  - Источник цен: {basis['price_source']}, сверено {basis['price_checked_at']}:
+    {basis['price_check']}.
+  - Оплата: {basis['billing']}.
+  - Неполна или неизвестна для: {', '.join(partial) or 'нет таких'}.
 
 ## Ограничения
 

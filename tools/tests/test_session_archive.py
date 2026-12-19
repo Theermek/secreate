@@ -142,6 +142,11 @@ class ArchiveTest(TempCase):
         self.assertTrue(approval["command"].startswith("cd /home/user/"))
         self.assertEqual(len(actions["manual_commits"]), 1)
         self.assertEqual(json.loads(files["usage.json"])["cost"]["amount"], 0.5)
+        basis = registry["cost_basis"]
+        self.assertTrue(basis["estimate"])
+        for text in ("**оценка**: 0.5 USD", basis["price_source"], basis["price_checked_at"],
+                     "по подписке"):
+            self.assertIn(text, files["README.md"])
 
     def test_source_transcripts_are_not_changed(self):
         before = {p: p.read_bytes() for p in self.projects.rglob("*") if p.is_file()}

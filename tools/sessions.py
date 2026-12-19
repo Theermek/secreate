@@ -36,8 +36,18 @@ TOKEN_FIELDS = {
     "cache_read": "cache_read_input_tokens",
 }
 SESSION_ID = re.compile(r"[0-9a-fA-F-]{36}")
-COST_NOTE = ("оценка Claude Code по тарифам API, вместе с сабагентами и служебными вызовами; "
-             "при подписке фактическая оплата другая")
+COST_NOTE = "оценка по токенам и прайсу API, а не оплаченная сумма; подробности в cost_basis"
+# При смене версии Claude Code или моделей сверку повторить и обновить дату.
+COST_BASIS = {
+    "estimate": True,
+    "method": "считает сам Claude Code: токены × цены API, вместе с сабагентами "
+              "и служебными вызовами",
+    "price_source": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "price_checked_at": "2026-12-19",
+    "price_check": "суммы Claude Code 2.1.352 по Opus 5.5 и Haiku 5.5 пересчитаны "
+                   "по этому прайсу и совпали",
+    "billing": "работа шла по подписке Claude: эта сумма отдельно не оплачивалась",
+}
 COST_MISSING = "недоступно: Claude Code пишет стоимость при завершении процесса, записи нет"
 COST_IN_PARENT = "отдельно недоступно, входит в стоимость родительской сессии"
 MAX_CLOCK_GAP = 5  # секунд между событием хука и первой строкой журнала
@@ -573,6 +583,7 @@ def build_registry(data, projects, checkout, alive=process_alive):
         record["files_committed"] = sorted({name for c in own for name in c["files"]})
     return {
         "generated_at": now(),
+        "cost_basis": COST_BASIS,
         "sessions": records,
         "internal_calls": {
             "note": INTERNAL_NOTE,
