@@ -7,7 +7,7 @@ usage() {
     cat <<'TEXT'
 ./dev setup        включить git-хуки после клонирования
 ./dev check        линтеры и быстрые тесты
-./dev fix          исправить форматирование
+./dev fix          исправить форматирование, обновить типы интерфейса из OpenAPI
 ./dev verify       всё, включая тесты с БД и запуск стенда, нужен Docker
 ./dev doctor       проверить инструменты, Docker и место на диске
 ./dev worktree     рабочие копии для параллельной работы: add, remove, list
@@ -82,10 +82,12 @@ node_fits() {
 
 # Ставит пакеты, только если их нет или lock-файл новее.
 web_packages() {
-    if [ ! -e web/node_modules/.package-lock.json ] ||
-        [ web/package-lock.json -nt web/node_modules/.package-lock.json ]; then
-        npm --prefix web ci --no-audit --no-fund
-    fi
+    for dir in web web/api-types; do
+        if [ ! -e "$dir/node_modules/.package-lock.json" ] ||
+            [ "$dir/package-lock.json" -nt "$dir/node_modules/.package-lock.json" ]; then
+            npm --prefix "$dir" ci --no-audit --no-fund
+        fi
+    done
 }
 
 # Всё, кроме Java: для неё check и verify запускают разные фазы Maven.
@@ -96,6 +98,8 @@ check_rest() {
     python3 -m json.tool .claude/settings.json >/dev/null
     python3 tools/run_tests.py
     web_packages
+    npm --prefix web/api-types run --silent check >/dev/null ||
+        { echo "Типы интерфейса отстали от app.openapi.yaml: ./dev fix" >&2; exit 1; }
     npm --prefix web run --silent check
 }
 
@@ -126,6 +130,7 @@ verify() {
 fix() {
     toolchain
     web_packages
+    npm --prefix web/api-types run --silent generate
     npm --prefix web run --silent fix
     ./mvnw -B -q spotless:apply
 }
