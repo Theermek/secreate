@@ -57,4 +57,5 @@
 ## Команды
 
 `./dev setup` — после клонирования, `./dev check` — быстрые проверки,
+`./dev verify` — полные, как в CI, `./dev fix` — форматирование,
 `./dev commits` — проверка истории, `tools/sessions.py build` — реестр сессий.
