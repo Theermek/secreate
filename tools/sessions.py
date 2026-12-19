@@ -144,6 +144,8 @@ def cmd_note(args):
     for field in ("kind", "task", "outcome", "parent", "comment"):
         if getattr(args, field):
             note[field] = getattr(args, field)
+    if args.parent:
+        note["parent"] = resolve_id(args.parent)
     append_line(data_dir() / "notes.jsonl", note)
     return 0
 
@@ -288,7 +290,7 @@ def agent_runs(agent_id, events, times):
         at = local_time(event["ts"])
         is_open = bool(runs) and not runs[-1]["ended_at"]
         if event["event"] == "SubagentStart":
-            if not runs and times and seconds_between(times[0], events[0]["ts"]) > 0:
+            if not runs and times and seconds_between(times[0], events[0]["ts"]) > 1:
                 runs.append({"started_at": times[0], "ended_at": None})  # начат до хуков
                 is_open = True
             if is_open:
@@ -303,6 +305,11 @@ def agent_runs(agent_id, events, times):
             runs[-1]["ended_at"] = at
     if not runs and times:
         runs.append({"started_at": times[0], "ended_at": times[-1]})
+    last_end = runs[-1]["ended_at"] if runs else None
+    if last_end and times and seconds_between(last_end, times[-1]) > 1:
+        # Продолжен без SubagentStart и ещё не остановлен.
+        resumed = next(t for t in times if seconds_between(last_end, t) > 0)
+        runs.append({"started_at": resumed, "ended_at": None})
     return runs
 
 
@@ -326,10 +333,10 @@ def time_conflicts(records):
     for record in records:
         start, end = record["started_at"], record["ended_at"]
         bad = bool(start and end) and seconds_between(start, end) < 0
-        # У сессии родителя можно задать вручную, порядок времени там не обязан
-        # совпадать. Сабагент раньше родителя появиться не может.
+        # Сверка идёт с сессией, где лежит журнал: parent_id можно задать
+        # вручную, и порядок времени там не обязан совпадать.
         if record["type"] == "subagent" and record["transcript"]:
-            parent = by_id[record["parent_id"]]["started_at"]
+            parent = by_id[record["session_id"]]["started_at"]
             runs = record["runs"]
             lost = (any(not r["started_at"] for r in runs)
                     or any(not r["ended_at"] for r in runs[:-1]))
@@ -407,7 +414,7 @@ def build_subagents(session_id, transcript, events, notes, kind):
         record["task"] = record["task"] or meta.get("description")
         hooked = agent_id in seen
         finished = bool(runs and runs[-1]["ended_at"]) if hooked else meta.get("finished")
-        record.update(type="subagent", agent_type=meta.get("agentType"),
+        record.update(type="subagent", session_id=session_id, agent_type=meta.get("agentType"),
                       capture="hooks" if hooked else "backfill", runs=runs,
                       active_ms=active_time(runs),
                       ended_at=stats["ended_at"] if finished else None,

@@ -271,8 +271,29 @@ class BuildTest(TempCase):
         self.transcript()
         later = self.slug / f"{OTHER}.jsonl"
         write_jsonl(later, [assistant("z", "2026-02-01T00:00:00.000Z", 1)])
-        write_jsonl(self.data / "notes.jsonl", [{"session_id": SID, "parent": OTHER}])
+        self.subagent("abc", assistant("c1", "2026-01-01T00:00:06.000Z", 1))
+        write_jsonl(self.data / "notes.jsonl", [{"session_id": SID, "parent": OTHER},
+                                                {"session_id": "abc", "parent": OTHER}])
         self.assertEqual(self.build()[0]["problems"]["time_conflicts"], [])
+        write_jsonl(self.data / "notes.jsonl", [{"session_id": "abc", "parent": "missing"}])
+        self.assertEqual(self.build()[1]["abc"]["parent_id"], "missing")
+
+    def test_subagent_continued_without_start_is_not_finished(self):
+        agent, conflicts = self.agent_with_events(("Start", "00:01:00"), ("Stop", "00:01:30"))
+        self.assertEqual((agent["status"], len(agent["runs"]), agent["active_ms"], conflicts),
+                         ("unknown", 2, None, []))
+
+    def test_subagent_start_as_first_hook_event_is_one_run(self):
+        self.transcript()
+        self.subagent("abc", assistant("c1", "2026-01-01T00:01:00.000Z", 1),
+                      assistant("c2", "2026-01-01T00:01:10.000Z", 1))
+        self.register(SID, *({"ts": f"2026-01-01T00:{at}+00:00", "event": event,
+                              "agent_id": "abc", "agent_type": "x"}
+                             for event, at in (("SubagentStart", "01:00.050"),
+                                               ("SubagentStop", "01:10.050"))))
+        registry, found = self.build()
+        self.assertEqual((found["abc"]["active_ms"], registry["problems"]["time_conflicts"]),
+                         (10_000, []))
 
     def test_journal_time_that_contradicts_hooks_is_reported(self):
         self.transcript()
@@ -354,11 +375,14 @@ class BuildTest(TempCase):
 
     def test_note_overrides_labels(self):
         self.transcript()
+        self.transcript(OTHER)
         self.data.mkdir()
         (self.data / "registry.json").write_text(json.dumps(self.build()[0]))
         with mock.patch.dict(os.environ, {"SECREATE_SESSIONS_DIR": str(self.data)}):
             sessions.main(["note", SID[:8], "--task", "2", "--outcome", "done",
-                           "--parent", OTHER])
+                           "--parent", OTHER[:8]])
+            with self.assertRaises(SystemExit):
+                sessions.main(["note", SID, "--parent", "typo"])
         session = self.build()[1][SID]
         self.assertEqual((session["task"], session["outcome"], session["parent_id"]),
                          ("2", "done", OTHER))
