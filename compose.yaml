@@ -1,0 +1,71 @@
+# Весь стенд: docker compose up --build. Нужен только Docker.
+# Порты и пароли меняются переменными окружения или файлом .env.
+# Второй копии нужны свои порты и обязательно свой COMPOSE_PROJECT_NAME:
+# с общим именем она займёт контейнеры и данные первой.
+# Значения по умолчанию — для локальной демонстрации.
+name: ${COMPOSE_PROJECT_NAME:-secreate}
+
+x-java: &java
+  restart: unless-stopped
+  mem_limit: 512m
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-app}
+      EMULATOR_DB_PASSWORD: ${EMULATOR_DB_PASSWORD:-emulator}
+    volumes:
+      - postgres:/var/lib/postgresql
+      - ./ops/postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-8103}:5432"
+    healthcheck:
+      # Настоящий запрос к базе, которая создаётся последней: pg_isready успешен
+      # и без неё. По TCP: при создании тома временный сервер слушает только сокет.
+      test: psql -q -h 127.0.0.1 -U emulator -d emulator -c 'SELECT 1'
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    <<: *java
+    build:
+      context: .
+      target: app
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/app
+      DB_USER: app
+      DB_PASSWORD: ${APP_DB_PASSWORD:-app}
+    ports:
+      - "127.0.0.1:${APP_PORT:-8100}:8080"
+
+  emulator:
+    <<: *java
+    build:
+      context: .
+      target: emulator
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/emulator
+      DB_USER: emulator
+      DB_PASSWORD: ${EMULATOR_DB_PASSWORD:-emulator}
+    ports:
+      - "127.0.0.1:${EMULATOR_PORT:-8101}:8080"
+
+  web:
+    build: web
+    restart: unless-stopped
+    mem_limit: 64m
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8102}:80"
+
+volumes:
+  postgres:

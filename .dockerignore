@@ -1,0 +1,11 @@
+*
+!.mvn
+!mvnw
+!pom.xml
+!app
+!emulator
+!web
+**/target
+**/node_modules
+**/dist
+**/.DS_Store

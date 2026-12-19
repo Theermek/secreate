@@ -1,0 +1,27 @@
+# Оба Java-сервиса собираются одним этапом, образ выбирается через target.
+FROM eclipse-temurin:25-jdk-alpine AS build
+WORKDIR /src
+COPY mvnw pom.xml ./
+COPY .mvn .mvn
+COPY app/pom.xml app/
+COPY emulator/pom.xml emulator/
+COPY app/src app/src
+COPY emulator/src emulator/src
+# Кэш общий для всех рабочих копий, поэтому сборки ходят в него по очереди.
+RUN --mount=type=cache,target=/root/.m2,sharing=locked ./mvnw -B -q package -Dmaven.test.skip=true
+
+FROM eclipse-temurin:25-jre-alpine AS runtime
+RUN adduser -D -H service
+USER service
+WORKDIR /service
+ENV PORT=8080 JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=60"
+EXPOSE 8080
+HEALTHCHECK --interval=5s --timeout=3s --start-period=60s --retries=5 \
+    CMD wget -q -O /dev/null http://127.0.0.1:8080/actuator/health
+ENTRYPOINT ["java", "-jar", "service.jar"]
+
+FROM runtime AS app
+COPY --from=build /src/app/target/app.jar service.jar
+
+FROM runtime AS emulator
+COPY --from=build /src/emulator/target/emulator.jar service.jar

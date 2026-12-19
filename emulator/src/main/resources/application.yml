@@ -1,0 +1,21 @@
+spring:
+  application:
+    name: emulator
+  datasource:
+    # Вне Docker действуют те же переменные, что в compose.yaml.
+    url: ${DB_URL:jdbc:postgresql://localhost:${POSTGRES_PORT:8103}/emulator}
+    username: ${DB_USER:emulator}
+    password: ${DB_PASSWORD:${EMULATOR_DB_PASSWORD:emulator}}
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: ${PORT:${EMULATOR_PORT:8101}}
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
