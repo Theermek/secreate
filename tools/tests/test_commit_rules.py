@@ -29,6 +29,41 @@ class CommitMessageTest(unittest.TestCase):
             self.assertFalse(self.accepted(message), message)
 
 
+class PreCommitTest(TempCase):
+    def setUp(self):
+        super().setUp()
+        self.git("config", "user.email", NOREPLY)
+        # Вместо ./dev check: проходит всегда, проверяется только сам хук.
+        dev = Path(self.repo) / "dev"
+        dev.write_text("#!/bin/sh\n", encoding="utf-8")
+        dev.chmod(0o755)
+        self.file = Path(self.repo) / "file.txt"
+        self.file.write_text("старое\n", encoding="utf-8")
+        self.git("add", "file.txt")
+
+    def hook(self):
+        return subprocess.run([str(ROOT / ".githooks/pre-commit")], cwd=self.repo,
+                              env=self.env, capture_output=True, text=True)
+
+    def test_file_changed_after_add_stops_commit(self):
+        self.file.write_text("исправлено\n", encoding="utf-8")
+        result = self.hook()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("file.txt", result.stderr)
+        self.git("add", "file.txt")
+        self.assertEqual(self.hook().returncode, 0)
+
+    def test_unrelated_unstaged_change_does_not_stop_commit(self):
+        self.git("add", "dev")
+        self.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "feat: a")
+        self.file.write_text("не для этого коммита\n", encoding="utf-8")
+        other = Path(self.repo) / "other.txt"
+        other.write_text("x\n", encoding="utf-8")
+        self.git("add", "other.txt")
+        result = self.hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class CheckCommitsTest(TempCase):
     def setUp(self):
         super().setUp()
