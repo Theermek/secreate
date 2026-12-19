@@ -155,8 +155,9 @@ def cmd_note(args):
 def human_action(row, blocks, tools):
     """Вид вмешательства человека в строке журнала или None.
 
-    Сообщением считается не всё: ответы в диалогах, решения по плану и
-    команды через «!» журнал хранит в строках другого вида.
+    Сообщением считается не всё: ответы в диалогах, решения по плану,
+    разрешения на команды и команды через «!» журнал хранит в строках
+    другого вида.
     """
     attachment = row.get("attachment") or {}
     if attachment.get("type") == "queued_command":
@@ -175,8 +176,12 @@ def human_action(row, blocks, tools):
         return "plan_rejected" if rejected else "plan_approved"
     if rejected:
         return "tool_rejected"
-    if tool == "AskUserQuestion" and not result.get("is_error"):
-        return "answer"
+    if tool == "AskUserQuestion":
+        return None if result.get("is_error") else "answer"
+    # Сама команда могла и упасть: вмешательство — это разрешение на неё.
+    decision = row.get("permissionDecision") or {}
+    if decision.get("decision") == "accept" and str(decision.get("source")).startswith("user"):
+        return "tool_approved"
     return None
 
 

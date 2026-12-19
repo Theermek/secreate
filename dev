@@ -10,7 +10,19 @@ usage() {
 ./dev commits      проверить историю: формат, трейлеры, личная почта
 ./dev ci [коммит]  дождаться CI отправленного коммита, по умолчанию HEAD
 ./dev merge <PR>   влить принятый PR и проверить историю main
+./dev drop <ветка> удалить влитую ветку, если на неё не нацелен открытый PR
 TEXT
+}
+
+# gh печатает в stderr подсказки для агентов, отключить их нельзя.
+# Убираются только они, ошибки остаются.
+gh() {
+    errors=$(mktemp)
+    status=0
+    command gh "$@" 2>"$errors" || status=$?
+    awk '/^hint: /{hint = 1; next} hint && /^  /{next} {hint = 0; print}' "$errors" >&2
+    rm -f "$errors"
+    return "$status"
 }
 
 setup() {
@@ -70,6 +82,34 @@ merge() {
     ./tools/check-commits.sh origin/main
 }
 
+# Удаляет влитую ветку здесь и на GitHub. Если на неё нацелен открытый PR,
+# GitHub закрыл бы его, поэтому такая ветка остаётся.
+drop() {
+    branch=${1:?укажите ветку}
+    [ "$branch" != main ] || { echo "main не удаляется." >&2; exit 1; }
+    dependents=$(gh pr list --base "$branch" --state open --json number \
+        --jq 'map("#\(.number)") | join(", ")')
+    if [ -n "$dependents" ]; then
+        echo "Предупреждение: ветка $branch оставлена, на неё нацелены открытые PR: $dependents." >&2
+        echo "Удаление закрыло бы их. Сначала смените базу: gh pr edit <PR> --base main" >&2
+        exit 1
+    fi
+    git fetch -q --prune origin
+    if ! git show-ref -q --verify "refs/remotes/origin/$branch"; then
+        echo "Ветки $branch уже нет на GitHub. Локальную удаляет git branch -d $branch" >&2
+        exit 1
+    fi
+    if ! git merge-base --is-ancestor "origin/$branch" origin/main; then
+        echo "Ветка $branch оставлена: она не влита в main." >&2
+        exit 1
+    fi
+    if git show-ref -q --verify "refs/heads/$branch"; then
+        git branch -q -d "$branch"
+    fi
+    git push -q origin --delete "$branch"
+    echo "Ветка $branch удалена."
+}
+
 command=${1:-}
 [ $# -eq 0 ] || shift
 case "$command" in
@@ -78,5 +118,6 @@ case "$command" in
     commits) ./tools/check-commits.sh "$@" ;;
     ci) ci "$@" ;;
     merge) merge "$@" ;;
+    drop) drop "$@" ;;
     *) usage; [ -z "$command" ] || exit 2 ;;
 esac

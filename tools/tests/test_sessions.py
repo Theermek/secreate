@@ -314,25 +314,35 @@ class BuildTest(TempCase):
             return {"type": "user", "message": {"content": [
                 {"type": "tool_result", "tool_use_id": tool_id, "is_error": error}]}, **extra}
 
+        def decided(source):
+            return {"decision": "accept", "source": source}
+
         def queued(kind):
             return {"type": "attachment", "attachment": {"type": "queued_command",
                                                          "origin": {"kind": kind}}}
 
         write_jsonl(self.slug / f"{SID}.jsonl", [
             {"type": "user", "origin": {"kind": "human"}, "message": {"content": "hi"}},
-            call("q", "AskUserQuestion"), result("q"),
+            call("q", "AskUserQuestion"),
+            result("q", permissionDecision=decided("user_temporary")),
             call("p1", "ExitPlanMode"), result("p1", True, toolDenialKind="user-rejected"),
-            call("p2", "ExitPlanMode"), result("p2"),
+            call("p2", "ExitPlanMode"),
+            result("p2", permissionDecision=decided("user_temporary")),
             {"type": "user", "message": {"content": "<bash-input>ls</bash-input>"}},
             {"type": "user", "message": {"content": "<bash-stdout>x</bash-stdout>"}},
             call("b1", "Bash"), result("b1", True, toolDenialKind="user-rejected"),
             call("b2", "Bash"), result("b2", True),
+            # Разрешение по настройкам человек не давал, «один раз» — давал.
+            call("b3", "Bash"), result("b3", permissionDecision=decided("config")),
+            call("b4", "Bash"), result("b4", permissionDecision=decided("user_temporary")),
+            call("b5", "Bash"), result("b5", True, permissionDecision=decided("user_temporary")),
             queued("human"), queued("task-notification"),
         ])
         actions = self.build()[1][SID]["human_actions"]
         self.assertEqual([a["kind"] for a in actions],
                          ["message", "answer", "plan_rejected", "plan_approved",
-                          "shell_command", "tool_rejected", "message"])
+                          "shell_command", "tool_rejected", "tool_approved", "tool_approved",
+                          "message"])
 
     def test_agents_known_only_from_events_are_not_lost(self):
         self.transcript()

@@ -44,11 +44,10 @@ argument-hint: "[номер принятого PR]"
 3. Убери ветку:
    ```
    git switch main && git pull --ff-only
-   git branch -d <ветка>
-   git push origin --delete <ветка>
-   git fetch --prune
+   ./dev drop <ветка>
    ```
    В worktree `main` занят основной копией, поэтому первая строка другая:
-   `git switch --detach origin/main`.
+   `git switch --detach origin/main`. Если `drop` предупредил об открытом PR,
+   ветку не удаляй: GitHub закроет его. Скажи о нём в отчёте.
 4. Убедись, что CI на `main` зелёный: `./dev ci origin/main`. Несовместимость
    двух зелёных PR видна только здесь.
