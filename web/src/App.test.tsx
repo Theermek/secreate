@@ -1,10 +1,24 @@
-import { renderToStaticMarkup } from 'react-dom/server';
-import { expect, test } from 'vitest';
+// @vitest-environment jsdom
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, expect, test, vi } from 'vitest';
 import { App } from './App';
 
-test('до ответа сервера не утверждает, что он работает', () => {
-  const html = renderToStaticMarkup(<App />);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
-  expect(html).toContain('проверяем…');
-  expect(html).not.toContain('работает');
+test('не утверждает, что сервер работает, пока тот не ответил', async () => {
+  let answer = (_: Response) => {};
+  const response = new Promise<Response>((resolve) => {
+    answer = resolve;
+  });
+  vi.stubGlobal('fetch', () => response);
+  render(<App />);
+
+  expect(screen.getByText('Сервер: проверяем…')).toBeDefined();
+
+  answer(new Response());
+
+  expect(await screen.findByText('Сервер: работает')).toBeDefined();
 });

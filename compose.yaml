@@ -42,6 +42,24 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/app
       DB_USER: app
       DB_PASSWORD: ${APP_DB_PASSWORD:-app}
+      EXTERNAL_URL: http://emulator:8080
+      APP_TOKEN: ${APP_TOKEN:-local-app-token}
+      EXTERNAL_TOKEN: ${EXTERNAL_TOKEN:-local-external-token}
+      APP_TIME_ZONE: ${APP_TIME_ZONE:-UTC}
+      APP_DEMO_USERS: ${APP_DEMO_USERS:-true}
+      # Без значения переменная передаётся, только если задана снаружи или в .env.
+      # Иначе действуют величины из application.yml.
+      SECREATE_EXCHANGE_CONNECTTIMEOUT:
+      SECREATE_EXCHANGE_RESPONSETIMEOUT:
+      SECREATE_EXCHANGE_MAXCONCURRENTCALLS:
+      SECREATE_EXCHANGE_LEASE:
+      SECREATE_EXCHANGE_FIRSTRETRYDELAY:
+      SECREATE_EXCHANGE_MAXRETRYDELAY:
+      SECREATE_EXCHANGE_MAXRETRYAFTER:
+      SECREATE_EXCHANGE_FIRSTSTATUSCHECKDELAY:
+      SECREATE_EXCHANGE_MAXSTATUSCHECKDELAY:
+      SECREATE_EXCHANGE_DELIVERYALERTAFTER:
+      SECREATE_EXCHANGE_RESULTALERTAFTER:
     ports:
       - "127.0.0.1:${APP_PORT:-8100}:8080"
 
@@ -54,6 +72,9 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/emulator
       DB_USER: emulator
       DB_PASSWORD: ${EMULATOR_DB_PASSWORD:-emulator}
+      APP_URL: http://app:8080
+      APP_TOKEN: ${APP_TOKEN:-local-app-token}
+      EXTERNAL_TOKEN: ${EXTERNAL_TOKEN:-local-external-token}
     ports:
       - "127.0.0.1:${EMULATOR_PORT:-8101}:8080"
 

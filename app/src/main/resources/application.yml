@@ -14,6 +14,29 @@ spring:
     virtual:
       enabled: true
 
+secreate:
+  # Границы дней отчёта и «не раньше сегодня» в сроке задания.
+  time-zone: ${APP_TIME_ZONE:UTC}
+  # Демонстрационные пользователи создаются отдельной миграцией.
+  demo-users: ${APP_DEMO_USERS:false}
+  # Значения из docs/spec/states.md. Любое можно задать переменной, например
+  # SECREATE_EXCHANGE_FIRSTRETRYDELAY=1s.
+  exchange:
+    url: ${EXTERNAL_URL:http://localhost:${EMULATOR_PORT:8101}}
+    app-token: ${APP_TOKEN:local-app-token}
+    external-token: ${EXTERNAL_TOKEN:local-external-token}
+    connect-timeout: 2s
+    response-timeout: 10s
+    max-concurrent-calls: 8
+    lease: 30s
+    first-retry-delay: 5s
+    max-retry-delay: 2m
+    max-retry-after: 10m
+    first-status-check-delay: 30s
+    max-status-check-delay: 5m
+    delivery-alert-after: 15m
+    result-alert-after: 30m
+
 server:
   port: ${PORT:${APP_PORT:8100}}
   shutdown: graceful

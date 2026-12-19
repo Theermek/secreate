@@ -2,6 +2,7 @@
 !.mvn
 !mvnw
 !pom.xml
+!contract
 !app
 !emulator
 !web

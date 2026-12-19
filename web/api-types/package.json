@@ -1,0 +1,14 @@
+{
+  "name": "secreate-api-types",
+  "description": "Типы интерфейса из docs/spec/app.openapi.yaml. Отдельно от web: генератору нужен TypeScript 5, а проект собирается седьмым",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "openapi-typescript ../../docs/spec/app.openapi.yaml --output ../src/api/schema.d.ts",
+    "check": "openapi-typescript ../../docs/spec/app.openapi.yaml --output ../src/api/schema.d.ts --check"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}

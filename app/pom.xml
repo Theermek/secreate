@@ -13,6 +13,16 @@
   <artifactId>app</artifactId>
 
   <dependencies>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-security</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>secreate</groupId>
+      <artifactId>contract</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
+    </dependency>
     <!-- Только проверка границ модулей в тесте, в сервис не попадает. -->
     <dependency>
       <groupId>org.springframework.modulith</groupId>

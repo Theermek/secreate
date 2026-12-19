@@ -3,8 +3,10 @@ FROM eclipse-temurin:25-jdk-alpine AS build
 WORKDIR /src
 COPY mvnw pom.xml ./
 COPY .mvn .mvn
+COPY contract/pom.xml contract/
 COPY app/pom.xml app/
 COPY emulator/pom.xml emulator/
+COPY contract/src contract/src
 COPY app/src app/src
 COPY emulator/src emulator/src
 # Кэш общий для всех рабочих копий, поэтому сборки ходят в него по очереди.
