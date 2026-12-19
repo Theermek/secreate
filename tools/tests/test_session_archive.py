@@ -168,12 +168,35 @@ class ArchiveTest(TempCase):
             self.assertNotIn("QUJDQUJD", cleaned)
             self.assertIn(visible, cleaned, text)
 
+    def test_values_on_several_lines_are_removed_and_seen_by_the_check(self):
+        cleaner = session_archive.Cleaner(HOME, [])
+        root = self.tmp / "ready"
+        root.mkdir()
+        pretty = json.dumps({"set-cookie": ["sid=тайна", "b=тайна"], "host": "видно"},
+                            ensure_ascii=False, indent=2)
+        wrapped = "{'cookie': 'a=1; '\n           'sid=тайна',\n 'host': 'видно'}"
+        base64 = "\n".join(["QUJD" * 16] * 5) + "\nвидно"
+        thinking = '\\"thinking": \\\\"ход\\\\nтайна\\"\nвидно'
+        for text in (pretty, wrapped, base64, thinking):
+            for variant in (text, text.replace("\n", "\\n")):
+                if text is thinking and variant != text:
+                    continue  # настоящего перевода строки нет, убирается всё
+                (root / "a.txt").write_text(variant, encoding="utf-8")
+                self.assertEqual(len(self.leaks(root, cleaner)), 1, variant)
+                cleaned = cleaner.text(variant)
+                self.assertNotIn("тайна", cleaned)
+                self.assertNotIn("QUJDQUJD", cleaned)
+                self.assertIn("видно", cleaned)
+                (root / "a.txt").write_text(cleaned, encoding="utf-8")
+                self.assertEqual(self.leaks(root, cleaner), [], variant)
+
     def test_words_that_only_look_like_headers_do_not_block_archive(self):
         cleaner = session_archive.Cleaner(HOME, [])
         root = self.tmp / "ready"
         root.mkdir()
         rows = [{"pattern": "set-cookie:", "path": "x"}, {"text": "Cookie:\nдалее"},
-                {"thinking": "мысль"}, {"thinking": {"type": "adaptive"}}]
+                {"thinking": "мысль"}, {"thinking": {"type": "adaptive"}},
+                {"Proxy-Authorization": "Basic x", "Где хранить cookie": "в базе"}]
         write_jsonl(root / "a.jsonl", map(cleaner.value, rows))
         self.assertEqual(self.leaks(root, cleaner), [])
         write_jsonl(root / "a.jsonl", [{"thinking": "мысль"}])

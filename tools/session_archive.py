@@ -30,7 +30,6 @@ ENVELOPE = ("type", "uuid", "parentUuid", "logicalParentUuid", "sessionId", "age
             "timestamp", "isSidechain", "version")
 ACCOUNT_KEYS = ("accountUuid", "organizationUuid")
 DROPPED_KEYS = {"signature", "account", "credential", "betas", *ACCOUNT_KEYS}
-HEADER_KEYS = {"cookie", "set-cookie", "authorization"}
 THINKING = {"thinking", "redacted_thinking"}
 # Проблемы, которые исправляются. Остальные (пропавший журнал, прошлый сбой хука)
 # задним числом не исправить: они остаются в реестре и названы в README архива.
@@ -45,12 +44,19 @@ NESTED = re.compile(rf"""(?P<e>\\*)(?P<q>["'])(?P<key>{NESTED_KEYS})(?P=e)(?P=q)
                     r"""(?P=e)(?P<v>["']).*?(?:(?<!\\)(?P=e)(?P=v)|\Z)""", re.S)
 # Кавычки разного уровня: где кончается значение, не понять, убирается вся строка.
 NESTED_LEFT = re.compile(rf"""(["'](?:{NESTED_KEYS})\\*["']\s*:\s*\\*["'])"""
-                         r"""(?!\[удалено)(?!\\*["'])(?:(?!\\+n)[^\n])+""")
-# Вместе с остатком строки: внутри значения бывают и кавычки, и списки.
-# Имя без значения, например в шаблоне поиска, не считается.
-HEADER = re.compile(r"(?i)\b(?:(?:set-)?cookie|authorization)\\*[\"']?\s*:[ \t]*"
-                    r"(?=(?:(?!\\+n)[^\n])*\w)(?:(?!\\+n)[^\n])+")
+                         r"""(?!\[удалено)(?!\\*["'])[^\n]+""")
+# Вместе с остатком строки: внутри значения бывают и кавычки, и списки. Список
+# убирается до скобки, даже если он на нескольких строках, а строка Python, которую
+# pprint перенёс, вместе с продолжением. Имя без значения, например в шаблоне
+# поиска, не считается. Перевод строки бывает настоящим и записанным как «\n».
+HEADER_NAME = r"(?i)\b(?:(?:set-)?cookie|authorization)"
+LINE = r"(?:(?!\\+n)[^\n])"
+HEADER = re.compile(rf"{HEADER_NAME}\\*[\"']?\s*:[ \t]*"
+                    rf"(?:\[(?=[^\]]*\w)[^\]]*(?:\]|\Z){LINE}*|(?={LINE}*\w){LINE}+)"
+                    rf"(?:(?<=[\"'])(?:\n|\\+n)[ \t]*\\*[\"']{LINE}*)*")
+HEADER_KEY = re.compile(rf"{HEADER_NAME}[\\\"':\s]*$")
 LONG_BASE64 = re.compile(r"[A-Za-z0-9+/_-]{400,}={0,2}")
+WRAPPED_BASE64 = re.compile(r"(?:[A-Za-z0-9+/_-]{60,}(?:\\+n|\r?\n)){4,}[A-Za-z0-9+/_-]*={0,2}")
 SECRETS = (
     ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*"
                                r"PRIVATE KEY-----|\Z)", re.S)),
@@ -61,7 +67,7 @@ SECRETS = (
     ("url_password", re.compile(r"(?<=://)[^\s/:@\"']+:[^\s/@\"']+(?=@)")),
     # Картинку ни шаблоны, ни gitleaks не прочитают.
     ("binary", LONG_BASE64),
-    ("binary", re.compile(r"(?:[A-Za-z0-9+/]{76}(?:\\+n|\r?\n)){4,}[A-Za-z0-9+/]*={0,2}")),
+    ("binary", WRAPPED_BASE64),
 )
 
 
@@ -162,9 +168,9 @@ class Cleaner:
         for key, inner in item.items():
             if key in DROPPED_KEYS:
                 self.counts["service_field"] += 1
-            elif key.lower() in HEADER_KEYS:
+            elif HEADER_KEY.search(key):
                 self.counts["header"] += 1
-                result[key] = "[удалено: header]"
+                result[self.text(key)] = "[удалено: header]"
             elif key == "thinking" and isinstance(inner, str):
                 self.counts["thinking"] += 1
                 result[key] = "[удалено]"
@@ -326,9 +332,11 @@ def places(root):
             for item in strings(json.loads(text)):
                 yield str(name), item
             continue
-        for number, line in enumerate(text.split("\n"), 1):
-            found = strings(json.loads(line)) if path.suffix == ".jsonl" and line else [line]
-            for item in found:
+        if path.suffix != ".jsonl":
+            yield str(name), text  # целиком: значение бывает на нескольких строках
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            for item in strings(json.loads(line)):
                 yield f"{name}:{number}", item
 
 
@@ -345,7 +353,7 @@ def leaks(root, cleaner):
             ("рассуждения или id аккаунта", NESTED_LEFT.search(text)),
             ("cookie или authorization", any(
                 "[удалено: header]" not in hit.group() for hit in HEADER.finditer(text))),
-            ("двоичные данные", LONG_BASE64.search(text)))
+            ("двоичные данные", LONG_BASE64.search(text) or WRAPPED_BASE64.search(text)))
         for problem, hit in checks:
             if hit and f"{place}: {problem}" not in found:
                 found.append(f"{place}: {problem}")
@@ -457,7 +465,7 @@ def run(registry, data, repo, commit, final):
                 "versions": sorted({v for r in registry["sessions"] for v in r["versions"]})}
         usage = usage_summary(registry["sessions"], meta["generated_at"])
         write_json(root / "registry.json", cleaner.value({**meta, **registry}))
-        write_json(root / "usage.json", usage)
+        write_json(root / "usage.json", cleaner.value(usage))
         write_json(root / "interventions.json", cleaner.value({
             "actions": [{"session_id": r["id"], **a, **texts.get(a["uuid"], {})}
                         for r in registry["sessions"] for a in r["human_actions"]],
