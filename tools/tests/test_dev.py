@@ -393,8 +393,10 @@ class MergePolicyTest(DevCase):
 
     def test_longer_limit_and_new_image_wait(self):
         self.write(WEB_TEST, "test('a', () => {\n  expect(1).toBe(1);\n}, 20000);\n")
-        self.write("app/src/test/java/Db.java", 'new PostgreSQLContainer("postgres:1");\n')
-        self.refused("срок или число повторов: }, 20000);", "образ в тесте: new PostgreSQL")
+        self.write("app/src/test/java/Db.java", 'new PostgreSQLContainer("postgres:1");\n'
+                   'new GenericContainer<>("redis:8");\n')
+        self.refused("срок или число повторов: }, 20000);", "образ в тесте: new PostgreSQL",
+                     "образ в тесте: new Generic")
 
     def test_missing_journal_red_ci_and_other_base_wait(self):
         self.write("docs/merges/core.md", "## PR 12\n")

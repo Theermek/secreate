@@ -43,7 +43,7 @@ SKIP = re.compile(
     r"@Disabled|@Enabled(If|On|For)|\bassum(e|ing)\w*\(|\bAssumptions\b"
     r"|\.(skip|skipIf|runIf|todo|only|fails)\b|\bx(it|test|describe)\("
     r"|^/\*(?!\*)|\.ignoring\w*\(|^return;")
-IMAGE = re.compile(r"Container\(|DockerImageName")
+IMAGE = re.compile(r"Container(<[^>]*>)?\(|DockerImageName")
 # В новом тесте свой срок ничего не смягчает, в существующем — да.
 LIMIT = re.compile(r"@Timeout|\b(test|hook)Timeout\b|\bretry:|\},\s*[\d_]+\s*\)")
 
