@@ -71,10 +71,33 @@ class DropBranchTest(TempCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("topic", self.remote_branches())
 
-    def test_unmerged_branch_and_main_are_kept(self):
-        for branch in ("topic", "main"):
-            self.assertNotEqual(self.drop(branch).returncode, 0)
-            self.assertIn(branch, self.remote_branches())
+    def test_unmerged_branch_is_kept_even_without_local_copy(self):
+        # Без локальной копии git branch -d уже не подстрахует.
+        self.git("branch", "-D", "topic")
+        result = self.drop()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("не влита", result.stderr)
+        self.assertIn("topic", self.remote_branches())
+
+    def test_merged_branch_without_local_copy_is_removed(self):
+        self.merge_topic()
+        self.git("branch", "-D", "topic")
+        self.assertEqual(self.drop().returncode, 0)
+        self.assertNotIn("topic", self.remote_branches())
+
+    def test_branch_absent_on_github_is_explained(self):
+        self.merge_topic()
+        self.git("push", "-q", "origin", "--delete", "topic")
+        result = self.drop()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("нет на GitHub", result.stderr)
+        self.assertNotIn("fatal", result.stderr)
+
+    def test_main_is_refused_by_name(self):
+        self.git("switch", "-q", "topic")
+        result = self.drop("main")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("main не удаляется", result.stderr)
 
     def test_gh_hints_are_hidden_but_errors_are_not(self):
         self.merge_topic()

@@ -95,8 +95,12 @@ drop() {
         exit 1
     fi
     git fetch -q --prune origin
+    if ! git show-ref -q --verify "refs/remotes/origin/$branch"; then
+        echo "Ветки $branch уже нет на GitHub. Локальную удаляет git branch -d $branch" >&2
+        exit 1
+    fi
     if ! git merge-base --is-ancestor "origin/$branch" origin/main; then
-        echo "Ветка $branch оставлена: её нет на GitHub или она не влита в main." >&2
+        echo "Ветка $branch оставлена: она не влита в main." >&2
         exit 1
     fi
     if git show-ref -q --verify "refs/heads/$branch"; then
