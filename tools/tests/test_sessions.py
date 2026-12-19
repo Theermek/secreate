@@ -1,0 +1,254 @@
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import sessions  # noqa: E402
+
+SID = "11111111-1111-4111-8111-111111111111"
+OTHER = "22222222-2222-4222-8222-222222222222"
+
+
+def write_jsonl(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def assistant(message_id, at, output, tool=None):
+    content = [{"type": "tool_use", "id": f"t-{message_id}", "name": tool}] if tool else []
+    return {"type": "assistant", "timestamp": at, "version": "2.1.0", "gitBranch": "main",
+            "message": {"id": message_id, "model": "claude-haiku-5-5", "content": content,
+                        "usage": {"input_tokens": 1, "output_tokens": output}}}
+
+
+class TempCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.data = self.tmp / "data"
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(("CLAUDE", "SECREATE", "GIT_"))}
+        self.env["SECREATE_SESSIONS_DIR"] = str(self.data)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test@example.com")
+        self.git("config", "core.hooksPath", str(ROOT / ".githooks"))
+
+    def git(self, *args, check=True, **env):
+        return subprocess.run(["git", *args], cwd=self.repo, env={**self.env, **env},
+                              capture_output=True, text=True, check=check)
+
+    def register(self, session_id, *events):
+        rows = events or ({"ts": sessions.now(), "event": "SessionStart"},)
+        write_jsonl(self.data / "events" / f"{session_id}.jsonl", rows)
+
+
+class CommitTrailerTest(TempCase):
+    def commit(self, *args, check=True, **env):
+        return self.git("commit", "-q", "--allow-empty", "-m", "chore: x", *args,
+                        check=check, **env)
+
+    def body(self):
+        return self.git("log", "-1", "--format=%B").stdout
+
+    def test_without_session_variable_commit_is_manual(self):
+        self.commit()
+        self.assertIn("Manual-Edit: true", self.body())
+        self.assertNotIn("Claude-Session", self.body())
+
+    def test_registered_session_gets_trailer(self):
+        self.register(SID)
+        self.commit(CLAUDE_CODE_SESSION_ID=SID)
+        self.assertIn(f"Claude-Session: {SID}", self.body())
+        self.assertNotIn("Manual-Edit", self.body())
+
+    def test_unregistered_session_blocks_commit_even_with_no_verify(self):
+        for flags in ((), ("--no-verify",)):
+            result = self.commit(*flags, check=False, CLAUDE_CODE_SESSION_ID=SID)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("нет в реестре", result.stderr)
+        self.assertNotEqual(self.git("rev-parse", "HEAD", check=False).returncode, 0)
+
+    def test_amend_does_not_duplicate_and_keeps_both_authors(self):
+        self.register(SID)
+        self.commit(CLAUDE_CODE_SESSION_ID=SID)
+        self.git("commit", "-q", "--amend", "--no-edit", "--allow-empty",
+                 CLAUDE_CODE_SESSION_ID=SID)
+        self.assertEqual(self.body().count("Claude-Session"), 1)
+        self.git("commit", "-q", "--amend", "--no-edit", "--allow-empty")
+        self.assertIn("Claude-Session", self.body())
+        self.assertIn("Manual-Edit: true", self.body())
+
+    def test_registry_is_shared_between_worktrees(self):
+        env = {"CLAUDE_CODE_SESSION_ID": SID, "SECREATE_SESSIONS_DIR": ""}
+        write_jsonl(self.tmp / "secreate-sessions/events" / f"{SID}.jsonl", [{"event": "Stop"}])
+        self.commit(**env)
+        self.git("worktree", "add", "-q", "-b", "track", str(self.tmp / "wt/track"))
+        self.git("-C", str(self.tmp / "wt/track"), "commit", "-q", "--allow-empty",
+                 "-m", "chore: y", **env)
+        self.assertIn(SID, self.git("log", "-1", "--format=%B", "track").stdout)
+
+
+class HookTest(TempCase):
+    def run_hook(self, text, **env):
+        return subprocess.run([sys.executable, str(ROOT / "tools/sessions.py"), "hook"],
+                              input=text, env={**self.env, **env},
+                              capture_output=True, text=True)
+
+    def test_event_has_metadata_but_no_content(self):
+        payload = {"session_id": SID, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                   "tool_input": {"command": "SECRET"}, "tool_response": "SECRET",
+                   "prompt": "SECRET", "error": "SECRET"}
+        self.assertEqual(self.run_hook(json.dumps(payload), CLAUDE_PID="42").returncode, 0)
+        text = (self.data / "events" / f"{SID}.jsonl").read_text()
+        event = json.loads(text)
+        self.assertEqual((event["tool_name"], event["pid"]), ("Bash", 42))
+        self.assertNotIn("SECRET", text)
+        self.assertRegex(event["ts"], r"[+-]\d\d:\d\d$")
+
+    def test_test_session_is_labelled_at_start(self):
+        payload = {"session_id": SID, "hook_event_name": "SessionStart", "source": "startup"}
+        self.run_hook(json.dumps(payload), SECREATE_SESSION_KIND="test",
+                      SECREATE_SESSION_TASK="2")
+        event = json.loads((self.data / "events" / f"{SID}.jsonl").read_text())
+        self.assertEqual((event["kind"], event["task"]), ("test", "2"))
+
+    def test_broken_input_never_fails_but_is_logged(self):
+        bad_id = json.dumps({"session_id": "../../escape", "hook_event_name": "Stop"})
+        for text in ("not json", "{}", bad_id):
+            result = self.run_hook(text)
+            self.assertEqual((result.returncode, result.stdout), (0, ""))
+        self.assertEqual(len(sessions.read_lines(self.data / "hook-errors.jsonl")), 3)
+        self.assertFalse((self.data / "events").exists())
+
+
+class BuildTest(TempCase):
+    def setUp(self):
+        super().setUp()
+        self.projects = self.tmp / "projects"
+        self.slug = self.projects / sessions.re.sub(r"[^A-Za-z0-9]", "-", str(self.repo))
+        self.git("commit", "-q", "--allow-empty", "-m", "chore: first")
+
+    def transcript(self, session_id=SID, folder=None):
+        path = (folder or self.slug) / f"{session_id}.jsonl"
+        write_jsonl(path, [
+            {"type": "user", "timestamp": "2026-01-01T00:00:00.000Z", "origin": {"kind": "human"},
+             "message": {"content": "hi"}},
+            assistant("m1", "2026-01-01T00:00:05.000Z", 10, "Bash"),
+            assistant("m1", "2026-01-01T00:00:05.000Z", 10),
+            assistant("m2", "2026-01-01T00:00:09.000Z", 5),
+        ])
+        return path
+
+    def build(self, alive=False):
+        registry = sessions.build_registry(self.data, self.projects, self.repo, lambda pid: alive)
+        return registry, {s["id"]: s for s in registry["sessions"]}
+
+    def test_backfill_counts_each_message_once(self):
+        self.transcript()
+        _, found = self.build()
+        session = found[SID]
+        self.assertEqual(session["capture"], "backfill")
+        self.assertEqual(session["tokens"]["output"], 15)
+        self.assertEqual(session["tool_calls"], {"Bash": 1})
+        self.assertEqual(session["human_prompts"], 1)
+        self.assertEqual(session["models"], ["claude-haiku-5-5"])
+        self.assertIsNone(session["cost"])
+        self.assertRegex(session["started_at"], r"[+-]\d\d:\d\d$")
+
+    def test_subagent_links_to_parent_and_inherits_kind(self):
+        path = self.transcript()
+        child = path.parent / SID / "subagents" / "agent-abc.jsonl"
+        write_jsonl(child, [assistant("c1", "2026-01-01T00:00:06.000Z", 7)])
+        child.with_suffix(".meta.json").write_text('{"agentType": "Explore", "description": "d"}')
+        self.register(SID, {"ts": sessions.now(), "event": "SessionStart", "kind": "test"},
+                      {"ts": sessions.now(), "event": "SubagentStop", "agent_id": "abc"})
+        _, found = self.build()
+        agent = found["abc"]
+        self.assertEqual((agent["parent_id"], agent["kind"], agent["status"], agent["task"]),
+                         (SID, "test", "ended", "d"))
+        self.assertEqual(found[SID]["tokens"]["output"], 15)
+
+    def test_resumed_session_keeps_both_runs(self):
+        self.transcript()
+        events = [("SessionStart", {"source": "startup"}), ("SessionEnd", {"reason": "other"}),
+                  ("SessionStart", {"source": "resume"}), ("SessionEnd", {"reason": "other"})]
+        self.register(SID, *({"ts": sessions.now(), "event": e, "pid": 1, **f} for e, f in events))
+        _, found = self.build()
+        self.assertEqual([r["source"] for r in found[SID]["runs"]], ["startup", "resume"])
+        self.assertTrue(all(r["ended_at"] for r in found[SID]["runs"]))
+        self.assertEqual(found[SID]["status"], "ended")
+
+    def test_session_without_end_is_active_or_interrupted(self):
+        self.transcript()
+        self.register(SID, {"ts": sessions.now(), "event": "SessionStart", "pid": 7})
+        self.assertEqual(self.build(alive=True)[1][SID]["status"], "active")
+        self.assertEqual(self.build(alive=False)[1][SID]["status"], "interrupted")
+
+    def test_note_overrides_labels(self):
+        self.transcript()
+        with mock.patch.dict(os.environ, {"SECREATE_SESSIONS_DIR": str(self.data)}):
+            sessions.main(["note", SID, "--task", "2", "--outcome", "done", "--parent", OTHER])
+        session = self.build()[1][SID]
+        self.assertEqual((session["task"], session["outcome"], session["parent_id"]),
+                         ("2", "done", OTHER))
+
+    def test_commits_link_both_ways_and_problems_are_reported(self):
+        self.transcript()
+        self.register(SID)
+        self.git("commit", "-q", "--allow-empty", "-m", "feat: a", CLAUDE_CODE_SESSION_ID=SID)
+        sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", "bare")
+        bare = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty",
+                 "-m", f"x\n\nClaude-Session: {OTHER}")
+        unknown = self.git("rev-parse", "HEAD").stdout.strip()
+        registry, found = self.build()
+        self.assertEqual(found[SID]["commits"], [sha])
+        by_sha = {c["sha"]: c for c in registry["commits"]}
+        self.assertEqual(by_sha[sha]["sessions"], [SID])
+        self.assertEqual(registry["problems"]["commits_without_trailer"], [bare])
+        self.assertEqual(registry["problems"]["commits_with_unknown_session"], [unknown])
+
+    def test_worktree_transcripts_are_found_and_foreign_are_not(self):
+        base = self.slug.name
+        self.transcript(SID, self.projects / f"{base}-wt-api")
+        self.transcript(OTHER, self.projects / f"{base}-unrelated")
+        self.assertEqual(set(self.build()[1]), {SID})
+
+    def test_torn_last_line_is_skipped(self):
+        with open(self.transcript(), "a") as out:
+            out.write('{"type": "assis')
+        self.assertEqual(self.build()[1][SID]["tokens"]["output"], 15)
+
+    def test_build_command_writes_registry(self):
+        with mock.patch.dict(os.environ, {"SECREATE_SESSIONS_DIR": str(self.data),
+                                          "CLAUDE_CONFIG_DIR": str(self.tmp)}), \
+                mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(sessions.main(["build"]), 0)
+        self.assertIn("sessions", json.loads((self.data / "registry.json").read_text()))
+
+
+class SettingsTest(unittest.TestCase):
+    def test_hook_command_survives_missing_script(self):
+        settings = json.loads((ROOT / ".claude/settings.json").read_text())
+        for event, groups in settings["hooks"].items():
+            for hook in (h for g in groups for h in g["hooks"]):
+                result = subprocess.run(["sh", "-c", hook["command"]], input="{}", text=True,
+                                        capture_output=True,
+                                        env={**os.environ, "CLAUDE_PROJECT_DIR": "/nonexistent"})
+                self.assertEqual(result.returncode, 0, event)
+
+
+if __name__ == "__main__":
+    unittest.main()

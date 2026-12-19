@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""Реестр агентских сессий.
+
+hook   принимает событие хука Claude Code из stdin и дописывает его в
+       events/<session_id>.jsonl. Никогда не завершается с ошибкой.
+note   добавляет пояснение к сессии: вид, задача, исход, родитель.
+build  собирает registry.json из событий, журналов Claude Code и git log.
+
+Данные лежат вне репозитория: ../secreate-sessions рядом с основной копией,
+одинаково для всех worktree. Другое место задаёт SECREATE_SESSIONS_DIR.
+Только стандартная библиотека, Python 3.9+.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import traceback
+from datetime import datetime
+from pathlib import Path
+
+# Содержимое запросов, параметров и ответов инструментов не копируется:
+# там могут быть секреты, а полный текст и так есть в журнале сессии.
+EVENT_FIELDS = (
+    "session_id", "transcript_path", "cwd", "source", "reason", "model",
+    "agent_id", "agent_type", "agent_transcript_path", "prompt_id",
+    "tool_name", "tool_use_id", "duration_ms", "is_interrupt",
+)
+TOKEN_FIELDS = {
+    "input": "input_tokens",
+    "output": "output_tokens",
+    "cache_write": "cache_creation_input_tokens",
+    "cache_read": "cache_read_input_tokens",
+}
+SESSION_ID = re.compile(r"[0-9a-fA-F-]{36}")
+COST_NOTE = "недоступно: журнал Claude Code не содержит стоимости"
+
+
+def now():
+    return datetime.now().astimezone().isoformat(timespec="milliseconds")
+
+
+def local_time(value):
+    """Приводит время к местному часовому поясу со смещением."""
+    if not value:
+        return None
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed.astimezone().isoformat(timespec="milliseconds")
+
+
+def git(*args, cwd=None):
+    result = subprocess.run(
+        ["git", *args], cwd=cwd, capture_output=True, text=True, check=True)
+    return result.stdout
+
+
+def main_checkout(cwd=None):
+    """Основная рабочая копия, даже если запуск идёт из worktree."""
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)
+    return Path(common.strip()).parent
+
+
+def data_dir():
+    override = os.environ.get("SECREATE_SESSIONS_DIR")
+    if override:
+        return Path(override)
+    return main_checkout(Path(__file__).parent).parent / "secreate-sessions"
+
+
+def append_line(path, record):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as out:
+        out.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def read_lines(path):
+    """Читает JSONL. Оборванная при сбое строка пропускается."""
+    records = []
+    if not path.is_file():
+        return records
+    with open(path, encoding="utf-8", errors="replace") as source:
+        for line in source:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+    return records
+
+
+# --- hook -------------------------------------------------------------------
+
+def record_hook(payload, env):
+    session_id = payload["session_id"]
+    if not SESSION_ID.fullmatch(session_id):
+        raise ValueError("неожиданный session_id")
+    event = {"ts": now(), "event": payload["hook_event_name"]}
+    event.update({k: payload[k] for k in EVENT_FIELDS if payload.get(k) is not None})
+    if env.get("CLAUDE_PID", "").isdigit():
+        event["pid"] = int(env["CLAUDE_PID"])
+    if event["event"] == "SessionStart":
+        # Метки задаются при запуске, поэтому тестовая сессия помечена с рождения.
+        for field, name in (("kind", "SECREATE_SESSION_KIND"),
+                            ("task", "SECREATE_SESSION_TASK"),
+                            ("parent", "SECREATE_SESSION_PARENT")):
+            if env.get(name):
+                event[field] = env[name]
+    append_line(data_dir() / "events" / f"{session_id}.jsonl", event)
+
+
+def cmd_hook(_args):
+    try:
+        record_hook(json.load(sys.stdin), os.environ)
+    except Exception:  # сбой реестра не должен останавливать работу агента
+        try:
+            append_line(data_dir() / "hook-errors.jsonl",
+                        {"ts": now(), "error": traceback.format_exc(limit=3)})
+        except Exception:
+            pass
+    return 0
+
+
+# --- note -------------------------------------------------------------------
+
+def cmd_note(args):
+    note = {"ts": now(), "session_id": args.session}
+    for field in ("kind", "task", "outcome", "parent", "comment"):
+        if getattr(args, field):
+            note[field] = getattr(args, field)
+    append_line(data_dir() / "notes.jsonl", note)
+    return 0
+
+
+# --- build ------------------------------------------------------------------
+
+def transcript_stats(path):
+    """Сводка по журналу одной сессии или одного сабагента."""
+    times, models, versions, branches = [], set(), set(), set()
+    usage, tools, tool_errors = {}, {}, 0
+    prompts = denials = active_ms = 0
+    title = None
+    for row in read_lines(path):
+        if row.get("timestamp"):
+            times.append(row["timestamp"])
+        if row.get("version"):
+            versions.add(row["version"])
+        if row.get("gitBranch"):
+            branches.add(row["gitBranch"])
+        kind = row.get("type")
+        message = row.get("message") if isinstance(row.get("message"), dict) else {}
+        content = message.get("content")
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        if kind == "ai-title":
+            title = row.get("aiTitle") or title
+        elif kind == "system" and row.get("subtype") == "turn_duration":
+            active_ms += row.get("durationMs") or 0
+        elif kind == "assistant":
+            model = message.get("model")
+            if model and model != "<synthetic>":
+                models.add(model)
+            # Одно сообщение записано по строке на блок, расход в них повторяется.
+            if message.get("id") and message.get("usage"):
+                usage[message["id"]] = message["usage"]
+            for block in blocks:
+                if block.get("type") == "tool_use":
+                    tools[block.get("id")] = block.get("name")
+        elif kind == "user":
+            if (row.get("origin") or {}).get("kind") == "human":
+                prompts += 1
+            if row.get("toolDenialKind"):
+                denials += 1
+            tool_errors += sum(1 for b in blocks if b.get("is_error"))
+    by_tool = {}
+    for name in tools.values():
+        by_tool[name] = by_tool.get(name, 0) + 1
+    tokens = None
+    if usage:
+        tokens = {name: sum(u.get(field) or 0 for u in usage.values())
+                  for name, field in TOKEN_FIELDS.items()}
+    return {
+        "started_at": local_time(min(times, default=None)),
+        "ended_at": local_time(max(times, default=None)),
+        "models": sorted(models),
+        "versions": sorted(versions),
+        "branches": sorted(branches),
+        "title": title,
+        "tokens": tokens,
+        "active_ms": active_ms or None,
+        "tool_calls": dict(sorted(by_tool.items())),
+        "tool_errors": tool_errors,
+        "human_prompts": prompts,
+        "human_denials": denials,
+    }
+
+
+def process_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def session_runs(events):
+    """Запуски одной сессии: возобновление продолжает её под тем же id."""
+    runs = []
+    for event in events:
+        if event["event"] == "SessionStart" and event.get("source") != "compact":
+            runs.append({"started_at": event["ts"], "source": event.get("source"),
+                         "ended_at": None, "end_reason": None})
+        elif event["event"] == "SessionEnd" and runs:
+            runs[-1].update(ended_at=event["ts"], end_reason=event.get("reason"))
+    return runs
+
+
+def session_status(events, runs, alive):
+    if not events:
+        return "unknown"
+    last_end = max((i for i, e in enumerate(events) if e["event"] == "SessionEnd"), default=-1)
+    if last_end >= 0 and not any(e["event"] == "SessionStart" for e in events[last_end:]):
+        return "ended"
+    pids = [e["pid"] for e in events if e.get("pid")]
+    if not pids:
+        return "unknown"
+    return "active" if alive(pids[-1]) else "interrupted"
+
+
+def capture_mode(events):
+    """Чем подтверждена сессия: хуками с начала, частично или только журналом."""
+    if not events:
+        return "backfill"
+    return "hooks" if events[0]["event"] == "SessionStart" else "backfill+hooks"
+
+
+def base_record(session_id, parent, stats, notes):
+    record = {"id": session_id, "parent_id": parent, "tool": "Claude Code", **stats}
+    record.update(kind="work", task=stats["title"], outcome=None, comments=[])
+    for note in notes:
+        record.update({k: note[k] for k in ("kind", "task", "outcome") if note.get(k)})
+        if note.get("parent"):
+            record["parent_id"] = note["parent"]
+        if note.get("comment"):
+            record["comments"].append(note["comment"])
+    record["cost"] = None
+    record["cost_note"] = COST_NOTE
+    return record
+
+
+def build_session(session_id, transcript, events, notes, alive):
+    stats = transcript_stats(transcript)
+    start = next((e for e in events if e["event"] == "SessionStart"), {})
+    labels = {k: start[k] for k in ("kind", "task", "parent") if start.get(k)}
+    record = base_record(session_id, None, stats, [labels, *notes])
+    runs = session_runs(events)
+    times = [t for t in (stats["started_at"], stats["ended_at"]) if t]
+    times += [local_time(e["ts"]) for e in events]
+    times.sort(key=datetime.fromisoformat)
+    record.update(
+        type="session", capture=capture_mode(events), runs=runs,
+        hooks_since=events[0]["ts"] if events else None,
+        status=session_status(events, runs, alive),
+        started_at=times[0] if times else None,
+        ended_at=times[-1] if times else None,
+        transcript=str(transcript) if transcript.is_file() else None)
+    if record["status"] == "active":
+        record["ended_at"] = None
+    return record
+
+
+def build_subagents(session_id, transcript, events, notes, kind):
+    stopped = {e.get("agent_id") for e in events if e["event"] == "SubagentStop"}
+    seen = {e.get("agent_id") for e in events if e["event"].startswith("Subagent")}
+    for path in sorted((transcript.parent / session_id / "subagents").glob("agent-*.jsonl")):
+        agent_id = path.stem[len("agent-"):]
+        meta = next(iter(read_meta(path.with_suffix(".meta.json"))), {})
+        own_notes = [{"kind": kind}, *notes.get(agent_id, [])]
+        record = base_record(agent_id, session_id, transcript_stats(path), own_notes)
+        record["task"] = record["task"] or meta.get("description")
+        finished = agent_id in stopped or meta.get("finished")
+        record.update(type="subagent", agent_type=meta.get("agentType"),
+                      capture="hooks" if agent_id in seen else "backfill",
+                      status="ended" if finished else "unknown", transcript=str(path))
+        yield record
+
+
+def read_meta(path):
+    try:
+        yield json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+
+
+def commits(repo):
+    """Коммиты всех веток с трейлерами сессий."""
+    fmt = "%H%x1f%cI%x1f%s%x1f%(trailers:key=Claude-Session,valueonly,separator=%x2C)" \
+          "%x1f%(trailers:key=Manual-Edit,valueonly,separator=%x2C)%x1e"
+    for row in git("log", "--all", "--reverse", f"--format={fmt}", cwd=repo).split("\x1e"):
+        if row.strip():
+            sha, date, subject, sessions, manual = row.strip("\n").split("\x1f")
+            yield {"sha": sha, "date": date, "subject": subject,
+                   "sessions": [s.strip() for s in sessions.split(",") if s.strip()],
+                   "manual_edit": manual.strip() == "true"}
+
+
+def find_transcripts(projects, checkout, events):
+    """Журналы основной копии, её worktree и проверочного клона."""
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(checkout))
+    found = {}
+    for folder in (slug, f"{slug}-wt-*", f"{slug}-check*"):
+        for path in projects.glob(f"{folder}/*.jsonl"):
+            if SESSION_ID.fullmatch(path.stem):
+                found[path.stem] = path
+    for session_id, rows in events.items():
+        paths = [Path(r["transcript_path"]) for r in rows if r.get("transcript_path")]
+        if paths:
+            found[session_id] = paths[-1]
+    return found
+
+
+def build_registry(data, projects, checkout, alive=process_alive):
+    events = {p.stem: read_lines(p) for p in sorted((data / "events").glob("*.jsonl"))}
+    notes = {}
+    for note in read_lines(data / "notes.jsonl"):
+        notes.setdefault(note["session_id"], []).append(note)
+    transcripts = find_transcripts(projects, checkout, events)
+    records = []
+    for session_id in sorted(set(events) | set(transcripts)):
+        transcript = transcripts.get(session_id, projects / "missing" / f"{session_id}.jsonl")
+        rows = events.get(session_id, [])
+        session = build_session(session_id, transcript, rows, notes.get(session_id, []), alive)
+        records.append(session)
+        records.extend(build_subagents(session_id, transcript, rows, notes, session["kind"]))
+    records.sort(key=lambda r: datetime.fromisoformat(r["started_at"] or now()))
+
+    history = list(commits(checkout))
+    known = {r["id"] for r in records}
+    for record in records:
+        record["commits"] = [c["sha"] for c in history if record["id"] in c["sessions"]]
+    return {
+        "generated_at": now(),
+        "sessions": records,
+        "commits": history,
+        "problems": {
+            "commits_without_trailer": [
+                c["sha"] for c in history if not c["sessions"] and not c["manual_edit"]],
+            "commits_with_unknown_session": [
+                c["sha"] for c in history if set(c["sessions"]) - known],
+            "hook_errors": len(read_lines(data / "hook-errors.jsonl")),
+        },
+    }
+
+
+def cmd_build(_args):
+    data = data_dir()
+    projects = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    registry = build_registry(data, projects, main_checkout(Path(__file__).parent))
+    data.mkdir(parents=True, exist_ok=True)
+    target = data / "registry.json"
+    draft = target.with_suffix(".tmp")
+    draft.write_text(json.dumps(registry, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    draft.replace(target)
+    for s in registry["sessions"]:
+        output = (s["tokens"] or {}).get("output", "-")
+        print(f"{s['id'][:8]:8}  {s['type']:8}  {s['kind']:4}  {s['status']:11}  "
+              f"{s['capture']:14}  out={output!s:7}  commits={len(s['commits'])}  {s['task'] or ''}")
+    print(f"problems: {json.dumps(registry['problems'], ensure_ascii=False)}")
+    print(target)
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("hook").set_defaults(run=cmd_hook)
+    commands.add_parser("build").set_defaults(run=cmd_build)
+    note = commands.add_parser("note")
+    note.add_argument("session")
+    note.add_argument("--kind", choices=("work", "test"))
+    for option in ("--task", "--outcome", "--parent", "--comment"):
+        note.add_argument(option)
+    note.set_defaults(run=cmd_note)
+    args = parser.parse_args(argv)
+    return args.run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
