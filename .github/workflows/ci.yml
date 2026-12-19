@@ -13,10 +13,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  tools:
+  # Имя задания указано в защите main как обязательная проверка.
+  check:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - name: Session registry tests
-        run: python3 -m unittest discover -s tools/tests -v
+        with:
+          fetch-depth: 0
+      - name: Linters and fast tests
+        run: ./dev check
+      - name: Commit format, session trailers, no personal email
+        run: ./dev commits ${{ github.event.pull_request.head.sha || github.sha }}

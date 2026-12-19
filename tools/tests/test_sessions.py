@@ -42,7 +42,12 @@ class TempCase(unittest.TestCase):
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.com")
-        self.git("config", "core.hooksPath", str(ROOT / ".githooks"))
+        # Без pre-commit: он запускает эти же тесты.
+        hooks = self.tmp / "hooks"
+        hooks.mkdir()
+        for name in ("prepare-commit-msg", "commit-msg"):
+            (hooks / name).symlink_to(ROOT / ".githooks" / name)
+        self.git("config", "core.hooksPath", str(hooks))
 
     def git(self, *args, check=True, **env):
         return subprocess.run(["git", *args], cwd=self.repo, env={**self.env, **env},

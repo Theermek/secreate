@@ -1,0 +1,62 @@
+#!/bin/sh
+# Единая точка входа для разработки. CI вызывает те же команды.
+set -eu
+cd "$(dirname "$0")"
+
+usage() {
+    cat <<'TEXT'
+./dev setup        включить git-хуки после клонирования
+./dev check        линтеры и быстрые тесты
+./dev commits      проверить историю: формат, трейлеры, личная почта
+./dev merge <PR>   влить принятый PR и проверить историю main
+TEXT
+}
+
+setup() {
+    git config core.hooksPath .githooks
+    echo "Git-хуки включены."
+    case "$(git config user.email || true)" in
+        *@users.noreply.github.com) ;;
+        *) echo "Задайте адрес noreply: git config user.email <id>+<login>@users.noreply.github.com" ;;
+    esac
+}
+
+check() {
+    for script in dev .githooks/* tools/*.sh; do
+        sh -n "$script"
+    done
+    python3 -m json.tool .claude/settings.json >/dev/null
+    python3 -m unittest discover -s tools/tests
+}
+
+# Запускается только после явного «принимаю». Адрес автора задан прямо:
+# без него GitHub подставляет в merge-коммит основную почту аккаунта.
+merge() {
+    pr=${1:?укажите номер PR}
+    session=${CLAUDE_CODE_SESSION_ID:-}
+    trailer=${session:+Claude-Session: $session}
+    email=$(git config user.email)
+    case "$email" in
+        *@users.noreply.github.com) ;;
+        *) echo "user.email не является адресом noreply, вливание отменено." >&2; exit 1 ;;
+    esac
+    head=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)
+    title=$(gh pr view "$pr" --json title --jq .title)
+    git fetch -q origin
+    ./tools/check-commits.sh "$head"
+    gh pr merge "$pr" --merge --match-head-commit "$head" --author-email "$email" \
+        --subject "Merge pull request #$pr: $title" --body "${trailer:-Manual-Edit: true}"
+    git fetch -q origin
+    git log -1 --format='main: %H%nавтор: %ae%nкоммитер: %ce' origin/main
+    ./tools/check-commits.sh origin/main
+}
+
+command=${1:-}
+[ $# -eq 0 ] || shift
+case "$command" in
+    setup) setup ;;
+    check) check ;;
+    commits) ./tools/check-commits.sh "$@" ;;
+    merge) merge "$@" ;;
+    *) usage; [ -z "$command" ] || exit 2 ;;
+esac

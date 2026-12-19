@@ -1,6 +1,49 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "cleanupPeriodDays": 365,
+  "permissions": {
+    "allow": [
+      "Bash(./dev check)",
+      "Bash(./dev commits:*)",
+      "Bash(tools/sessions.py build)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(gh pr view:*)",
+      "Bash(gh pr checks:*)",
+      "Bash(gh run view:*)"
+    ],
+    "ask": [
+      "Bash(./dev merge:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh repo create:*)",
+      "Bash(gh repo edit:*)",
+      "Bash(gh api * -X *)",
+      "Bash(gh api * --method *)",
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * --force*)",
+      "Bash(brew install:*)",
+      "Bash(brew uninstall:*)",
+      "Bash(brew upgrade:*)",
+      "Bash(brew cleanup:*)",
+      "Bash(npm cache clean:*)",
+      "Bash(docker system prune:*)",
+      "Bash(docker image prune:*)",
+      "Bash(docker volume prune:*)",
+      "Bash(docker builder prune:*)",
+      "Bash(docker container prune:*)",
+      "Bash(docker volume rm:*)",
+      "Bash(docker image rm:*)",
+      "Bash(docker rmi:*)",
+      "Bash(docker compose down -v*)",
+      "Bash(docker compose down --volumes*)"
+    ],
+    "deny": [
+      "Bash(gh repo delete:*)",
+      "Bash(sed -i*)"
+    ]
+  },
   "hooks": {
     "SessionStart": [
       {
