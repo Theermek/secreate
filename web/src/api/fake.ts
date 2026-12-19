@@ -94,9 +94,12 @@ export class FakeApi {
       path: url.pathname,
       key: headers.get('Idempotency-Key'),
     });
-    const response = this.handle(method, url, headers, init.body);
-    this.save();
-    return response;
+    // Потерянный ответ не отменяет записанное на сервере.
+    try {
+      return this.handle(method, url, headers, init.body);
+    } finally {
+      this.save();
+    }
   };
 
   private save(): void {
@@ -180,6 +183,19 @@ export class FakeApi {
       description: body.description.trim(),
       dueDate: body.dueDate ?? null,
     };
+    // Ключ проверяется раньше содержания: повтор возвращает созданное (contract.md).
+    const key = `${author}:${headers.get('Idempotency-Key')}`;
+    const sent = JSON.stringify([content, body.correctsTaskId ?? null]);
+    const used = this.state.keys[key];
+    const existing = own.find(({ id }) => id === used?.taskId);
+    if (used && existing) {
+      return used.body === sent
+        ? json<'createTask'>(200, existing)
+        : problem(409, 'KEY_REUSED', 'Форма уже отправлена с другим текстом', {
+            task: { id: existing.id, number: existing.number },
+          });
+    }
+
     const fields: NonNullable<Problem['fields']> = [];
     if (!content.subject) {
       fields.push({ field: 'subject', message: 'Укажите тему' });
@@ -193,18 +209,6 @@ export class FakeApi {
     }
     if (fields.length > 0) {
       return problem(400, 'VALIDATION', 'Проверьте заполнение', { fields });
-    }
-
-    const key = `${author}:${headers.get('Idempotency-Key')}`;
-    const sent = JSON.stringify([content, body.correctsTaskId ?? null]);
-    const used = this.state.keys[key];
-    const existing = own.find(({ id }) => id === used?.taskId);
-    if (used && existing) {
-      return used.body === sent
-        ? json<'createTask'>(200, existing)
-        : problem(409, 'KEY_REUSED', 'Форма уже отправлена с другим текстом', {
-            task: { id: existing.id, number: existing.number },
-          });
     }
 
     const corrected = own.find(({ id }) => id === body.correctsTaskId);

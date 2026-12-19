@@ -6,7 +6,10 @@ import { TaskStatus } from './TaskStatus';
 
 afterEach(cleanup);
 
-/** Подпись и ответ «нужно ли действие» из states.md; полноту проверяет компилятор. */
+/**
+ * Подписи и ответ «нужно ли действие» из states.md; полноту проверяет компилятор.
+ * `actionRequired` вычисляет сервер, здесь проверяется только его вывод.
+ */
 const expected: Record<TaskState, [label: string, actionRequired: boolean]> = {
   SENDING: ['Отправляем', false],
   IN_PROGRESS: ['В работе', false],

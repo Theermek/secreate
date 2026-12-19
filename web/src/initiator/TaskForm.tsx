@@ -165,8 +165,8 @@ export function TaskForm({ login, corrects }: Props) {
 
         {draft.unconfirmed && !problem && !sending && (
           <p role="alert" className="notice notice-warning">
-            Ответ на отправку не получен, задание могло уже создаться. Отправьте
-            ещё раз: второго такого же не появится.
+            Форма уже отправлялась, и задание могло создаться. Отправьте ещё
+            раз: второго такого же не появится.
           </p>
         )}
         {problem && (
