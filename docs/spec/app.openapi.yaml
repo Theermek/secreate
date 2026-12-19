@@ -110,7 +110,7 @@ paths:
               schema: { $ref: '#/components/schemas/Problem' }
         '409':
           description: |
-            KEY_REUSED, ключ использован с другим содержанием;
+            KEY_REUSED, ключ использован с другим содержанием, созданное задание в поле task;
             NOT_REJECTED, исправляемое задание не отвергнуто;
             ALREADY_CORRECTED, у задания уже есть исправление
           content:
@@ -331,6 +331,34 @@ paths:
                         type: array
                         items: { $ref: '#/components/schemas/ExchangeSummary' }
 
+  /api/operator/exchanges/resume-stopped:
+    post:
+      tags: [exchange]
+      operationId: resumeStopped
+      summary: Возобновить все остановленные отправки с этой причиной
+      parameters:
+        - $ref: '#/components/parameters/Xsrf'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cause]
+              properties:
+                cause: { $ref: '#/components/schemas/Cause' }
+      responses:
+        '200':
+          description: Сколько заданий возвращено в очередь; повторный вызов даёт 0
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [resumed]
+                properties:
+                  resumed: { type: integer }
+        '400': { $ref: '#/components/responses/Error' }
+
   /api/operator/exchanges/{taskId}:
     get:
       tags: [exchange]
@@ -381,8 +409,12 @@ paths:
     get:
       tags: [exchange]
       operationId: listUnprocessedMessages
-      summary: Незакрытые неразобранные сообщения, новые сверху
+      summary: Неразобранные сообщения, новые сверху
       parameters:
+        - name: closed
+          in: query
+          description: false возвращает незакрытые, true закрытые
+          schema: { type: boolean, default: false }
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/Size'
       responses:
@@ -580,6 +612,9 @@ components:
             - RECONCILIATION_RUNNING
             - INTERNAL
         detail: { type: string, description: Текст для пользователя }
+        task:
+          description: Только для KEY_REUSED, задание, созданное с этим ключом
+          $ref: '#/components/schemas/TaskLink'
         fields:
           type: array
           description: Только для VALIDATION
@@ -669,7 +704,18 @@ components:
 
     TaskSummary:
       type: object
-      required: [id, number, kind, subject, state, underReview, createdAt, updatedAt]
+      required:
+        - id
+        - number
+        - kind
+        - subject
+        - state
+        - underReview
+        - actionRequired
+        - delayed
+        - explanation
+        - createdAt
+        - updatedAt
       properties:
         id: { type: string, format: uuid }
         number: { type: integer, format: int64 }
@@ -677,6 +723,13 @@ components:
         subject: { type: string }
         state: { $ref: '#/components/schemas/TaskState' }
         underReview: { type: boolean }
+        actionRequired: { type: boolean }
+        delayed:
+          type: boolean
+          description: Доставка задерживается или остановлена
+        explanation:
+          type: string
+          description: Пояснение обычными словами, в том числе причина отказа
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
 
@@ -684,16 +737,9 @@ components:
       allOf:
         - $ref: '#/components/schemas/TaskSummary'
         - type: object
-          required: [content, actionRequired, delayed, explanation, canCorrect, events]
+          required: [content, canCorrect, events]
           properties:
             content: { $ref: '#/components/schemas/TaskContent' }
-            actionRequired: { type: boolean }
-            delayed:
-              type: boolean
-              description: Доставка задерживается или остановлена
-            explanation:
-              type: string
-              description: Пояснение обычными словами, в том числе причина отказа
             resultDetails:
               type: [string, 'null']
               description: Что сообщила внешняя система о результате
@@ -753,12 +799,16 @@ components:
 
     TaskProblem:
       type: object
-      required: [id, kind, cause, status, openedAt]
+      required: [id, kind, cause, status, openedAt, allowedActions]
       properties:
         id: { type: integer, format: int64 }
         kind: { $ref: '#/components/schemas/ProblemKind' }
         cause: { $ref: '#/components/schemas/Cause' }
         status: { type: string, enum: [OPEN, DISMISSED, RESOLVED] }
+        allowedActions:
+          type: array
+          description: Действия над этой проблемой
+          items: { type: string, enum: [DISMISS, RESOLVE_CONFLICT] }
         openedAt: { type: string, format: date-time }
         dismissal:
           description: Сохраняется и после закрытия проблемы
@@ -859,9 +909,10 @@ components:
             nextCheckAt: { type: [string, 'null'], format: date-time }
             allowedActions:
               type: array
+              description: Действия над заданием; действия над проблемой указаны в ней
               items:
                 type: string
-                enum: [SEND_NOW, CHECK_STATUS, DISMISS, RESOLVE_CONFLICT]
+                enum: [SEND_NOW, CHECK_STATUS]
             external:
               description: Последний ответ на запрос статуса или сверку
               type: object
@@ -983,6 +1034,16 @@ components:
         body:
           type: string
           description: Исходный текст, выводить только как текст
+        closure:
+          description: null, пока запись не закрыта
+          anyOf:
+            - type: object
+              required: [by, at, reason]
+              properties:
+                by: { type: string }
+                at: { type: string, format: date-time }
+                reason: { type: string }
+            - type: 'null'
 
     Reconciliation:
       type: object
