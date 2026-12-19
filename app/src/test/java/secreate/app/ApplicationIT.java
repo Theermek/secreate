@@ -43,7 +43,7 @@ class ApplicationIT {
         var session = get("/api/session");
 
         assertThat(session.statusCode()).isEqualTo(401);
-        OpenApiContract.app().assertResponse("getSession", 401, session.body());
+        OpenApiContract.app().assertResponse("getSession", session);
     }
 
     /** Захват короче тайм-аутов допустил бы две одновременные отправки одного задания. */
