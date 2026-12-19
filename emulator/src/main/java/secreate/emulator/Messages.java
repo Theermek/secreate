@@ -1,0 +1,185 @@
+package secreate.emulator;
+
+import jakarta.annotation.PreDestroy;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.json.JsonMapper;
+
+/** Сообщения приложению. Повторяются с тем же messageId, пока приложение не ответит 202. */
+@Component
+class Messages {
+
+    private static final Logger LOG = LoggerFactory.getLogger(Messages.class);
+
+    private static final int MAX_CONCURRENT = 8;
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
+    private static final Duration RESPONSE_TIMEOUT = Duration.ofSeconds(10);
+
+    /** Больше тайм-аутов: иначе сообщение ушло бы второй раз, пока идёт первая отправка. */
+    private static final Duration LEASE = Duration.ofSeconds(15);
+
+    private final JdbcClient jdbc;
+    private final JsonMapper json;
+    private final EmulatorSettings settings;
+    private final URI recipient;
+    private final HttpClient http =
+            HttpClient.newBuilder()
+                    .version(HttpClient.Version.HTTP_1_1)
+                    .connectTimeout(CONNECT_TIMEOUT)
+                    .build();
+    private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
+    private final Semaphore free = new Semaphore(MAX_CONCURRENT);
+
+    Messages(JdbcClient jdbc, JsonMapper json, EmulatorSettings settings) {
+        this.jdbc = jdbc;
+        this.json = json;
+        this.settings = settings;
+        this.recipient = settings.appUrl().resolve("/exchange/v1/messages");
+    }
+
+    /** Порядок полей как в контракте: состояние операции и номер сообщения. */
+    private record Message(
+            UUID messageId,
+            UUID operationId,
+            long version,
+            OperationState.Status status,
+            OffsetDateTime occurredAt,
+            String details) {}
+
+    private record Waiting(long id, String recipient, String body, int failures) {}
+
+    /** Вызывается в транзакции, которая изменила состояние операции. */
+    void add(OperationState state) {
+        var message =
+                new Message(
+                        UUID.randomUUID(),
+                        state.operationId(),
+                        state.version(),
+                        state.status(),
+                        state.occurredAt(),
+                        state.details());
+        jdbc.sql(
+                        """
+                        INSERT INTO outgoing_message (operation_id, recipient, body, send_at)
+                        VALUES (:operationId, :recipient, :body, :sendAt)
+                        """)
+                .param("operationId", state.operationId())
+                .param("recipient", recipient.toString())
+                .param("body", json.writeValueAsString(message))
+                .param("sendAt", state.occurredAt())
+                .update();
+    }
+
+    /** Только раздаёт работу: ждать ответов здесь нельзя, поток расписания общий с исполнением. */
+    @Scheduled(fixedDelay = 100)
+    void sendWaiting() {
+        while (free.tryAcquire()) {
+            var started = false;
+            try {
+                var message = claim();
+                if (message == null) {
+                    return;
+                }
+                workers.execute(() -> {
+                    try {
+                        send(message);
+                    } finally {
+                        free.release();
+                    }
+                });
+                started = true;
+            } finally {
+                if (!started) {
+                    free.release();
+                }
+            }
+        }
+    }
+
+    @PreDestroy
+    void finishSending() {
+        workers.close();
+        http.close();
+    }
+
+    private Waiting claim() {
+        var now = OperationState.now();
+        return jdbc.sql(
+                        """
+                        UPDATE outgoing_message SET send_at = :until
+                        WHERE id = (
+                            SELECT id FROM outgoing_message
+                            WHERE delivered_at IS NULL AND send_at <= :now
+                            ORDER BY send_at, id
+                            LIMIT 1
+                            FOR UPDATE SKIP LOCKED)
+                        RETURNING id, recipient, body, failures
+                        """)
+                .param("until", now.plus(LEASE))
+                .param("now", now)
+                .query(Waiting.class)
+                .optional()
+                .orElse(null);
+    }
+
+    private void send(Waiting message) {
+        if (isDelivered(message)) {
+            jdbc.sql("UPDATE outgoing_message SET delivered_at = :now WHERE id = :id")
+                    .param("now", OperationState.now())
+                    .param("id", message.id())
+                    .update();
+            return;
+        }
+        // Показатель ограничен, чтобы сдвиг не переполнился при долгой недоступности.
+        var pause =
+                settings.messageRetryDelay().multipliedBy(1L << Math.min(message.failures(), 20));
+        if (pause.compareTo(settings.maxMessageRetryDelay()) > 0) {
+            pause = settings.maxMessageRetryDelay();
+        }
+        jdbc.sql(
+                        """
+                        UPDATE outgoing_message SET send_at = :next, failures = failures + 1
+                        WHERE id = :id
+                        """)
+                .param("next", OperationState.now().plus(pause))
+                .param("id", message.id())
+                .update();
+    }
+
+    private boolean isDelivered(Waiting message) {
+        var request =
+                HttpRequest.newBuilder(URI.create(message.recipient()))
+                        .timeout(RESPONSE_TIMEOUT)
+                        .header("Authorization", "Bearer " + settings.externalToken())
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(message.body()))
+                        .build();
+        try {
+            var status = http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+            if (status != 202) {
+                LOG.warn("Сообщение {} не принято, ответ {}", message.id(), status);
+            }
+            return status == 202;
+        } catch (IOException e) {
+            LOG.warn("Сообщение {} не доставлено: {}", message.id(), e.toString());
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+}

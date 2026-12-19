@@ -1,6 +1,7 @@
 package secreate.emulator;
 
 import java.net.URI;
+import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
@@ -8,9 +9,15 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *
  * @param appToken ключ, с которым приложение вызывает эмулятор
  * @param externalToken ключ, с которым эмулятор вызывает приложение
+ * @param messageRetryDelay пауза перед первым повтором сообщения, дальше вдвое больше
  */
 @ConfigurationProperties("secreate.emulator")
-public record EmulatorSettings(URI appUrl, String appToken, String externalToken) {
+public record EmulatorSettings(
+        URI appUrl,
+        String appToken,
+        String externalToken,
+        Duration messageRetryDelay,
+        Duration maxMessageRetryDelay) {
 
     public EmulatorSettings {
         if (appToken.isBlank() || externalToken.isBlank()) {
