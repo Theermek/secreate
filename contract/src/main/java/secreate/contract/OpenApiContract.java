@@ -33,22 +33,31 @@ public final class OpenApiContract {
     /** Ответы, общие для всех операций: статус и допустимые коды ошибки. */
     private final Map<Integer, List<String>> commonErrors;
 
-    private OpenApiContract(JsonNode document, Map<Integer, List<String>> commonErrors) {
+    /** Единственный код ответа 400. */
+    private final String invalidRequestCode;
+
+    private OpenApiContract(
+            JsonNode document, String invalidRequestCode, Map<Integer, List<String>> commonErrors) {
         this.document = document;
+        this.invalidRequestCode = invalidRequestCode;
         this.commonErrors = commonErrors;
         closeObjects(document, false);
     }
 
-    /** API приложения для интерфейса. Общие 401 и 403 описаны в начале файла, в info. */
+    /** API приложения для интерфейса. Общие 401, 403 и 500 описаны в начале файла, в info. */
     public static OpenApiContract app() {
         return new OpenApiContract(
                 load("app.openapi.yaml"),
-                Map.of(401, List.of("UNAUTHENTICATED"), 403, List.of("FORBIDDEN", "CSRF")));
+                "VALIDATION",
+                Map.of(
+                        401, List.of("UNAUTHENTICATED"),
+                        403, List.of("FORBIDDEN", "CSRF"),
+                        500, List.of("INTERNAL")));
     }
 
     /** Внешняя система и управление эмулятором. */
     public static OpenApiContract external() {
-        return new OpenApiContract(load("external.openapi.yaml"), Map.of());
+        return new OpenApiContract(load("external.openapi.yaml"), "MALFORMED_REQUEST", Map.of());
     }
 
     public void assertRequest(String operationId, String contentType, String body) {
@@ -72,19 +81,31 @@ public final class OpenApiContract {
         var what = operationId + ", ответ " + status;
         var responses = operation(operationId).path("responses");
         var response = responses.path(String.valueOf(status));
+        // Описание операции важнее общего: у входа 401 означает BAD_CREDENTIALS.
+        var codes = commonErrors.get(status);
         if (!response.isMissingNode()) {
             check(what, response, contentType, body);
-            return;
-        }
-        var codes = commonErrors.get(status);
-        if (codes == null) {
+            codes = status == 400 ? List.of(invalidRequestCode) : List.of();
+        } else if (codes != null) {
+            check(what, document.at("/components/responses/Error"), contentType, body);
+        } else {
             throw new AssertionError(
                     what + ": такого ответа нет в контракте, есть " + responses.propertyNames());
         }
-        check(what, document.at("/components/responses/Error"), contentType, body);
-        var code = YAML.readTree(body).path("code").asString();
-        if (!codes.contains(code)) {
+        if (status >= 400 && body != null && !body.isEmpty()) {
+            checkProblem(what, status, codes, YAML.readTree(body));
+        }
+    }
+
+    /** То, что контракт говорит словами, а схема выразить не может. */
+    private static void checkProblem(
+            String what, int status, List<String> codes, JsonNode problem) {
+        var code = problem.path("code").asString();
+        if (!codes.isEmpty() && !codes.contains(code)) {
             throw new AssertionError(what + ": код " + code + ", ожидался один из " + codes);
+        }
+        if (problem.path("status").asInt() != status) {
+            throw new AssertionError(what + ": в теле другой статус, " + problem.path("status"));
         }
     }
 

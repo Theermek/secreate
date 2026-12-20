@@ -645,6 +645,15 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description Неверные параметры запроса, VALIDATION; значения не исправляются молча */
+        InvalidParameters: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
         /**
          * @description STATE_CHANGED, с момента просмотра что-то изменилось;
          *     ATTEMPT_IN_PROGRESS, отправка уже идёт;
@@ -736,6 +745,15 @@ export interface operations {
                     "application/json": components["schemas"]["User"];
                 };
             };
+            /** @description Тело не разобрать или в нём нет нужных полей, VALIDATION */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Неверный логин или пароль, BAD_CREDENTIALS */
             401: {
                 headers: {
@@ -796,6 +814,7 @@ export interface operations {
                     };
                 };
             };
+            400: components["responses"]["InvalidParameters"];
         };
     };
     createTask: {
@@ -977,6 +996,7 @@ export interface operations {
                     };
                 };
             };
+            400: components["responses"]["InvalidParameters"];
         };
     };
     dismissProblem: {
@@ -1097,6 +1117,7 @@ export interface operations {
                     };
                 };
             };
+            400: components["responses"]["InvalidParameters"];
         };
     };
     getExchange: {
@@ -1136,6 +1157,7 @@ export interface operations {
         };
         responses: {
             200: components["responses"]["Exchange"];
+            400: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["ActionConflict"];
         };
@@ -1185,6 +1207,7 @@ export interface operations {
                     };
                 };
             };
+            400: components["responses"]["InvalidParameters"];
         };
     };
     closeUnprocessedMessage: {
@@ -1306,6 +1329,7 @@ export interface operations {
                     };
                 };
             };
+            400: components["responses"]["InvalidParameters"];
             404: components["responses"]["Error"];
         };
     };

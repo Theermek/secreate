@@ -5,7 +5,8 @@ info:
   description: |
     Роли описаны в product.md, состояния в states.md.
     Любой запрос без входа получает 401 UNAUTHENTICATED, запрос чужой роли 403 FORBIDDEN,
-    изменяющий запрос без X-XSRF-TOKEN 403 CSRF. У отдельных операций эти ответы не повторяются.
+    изменяющий запрос без X-XSRF-TOKEN 403 CSRF. Непредвиденная ошибка сервера даёт 500 INTERNAL.
+    Тело у всех трёх — components/responses/Error, у отдельных операций они не повторяются.
 servers:
   - url: http://localhost:8102
 tags:
@@ -56,6 +57,11 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/User' }
+        '400':
+          description: Тело не разобрать или в нём нет нужных полей, VALIDATION
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
         '401':
           description: Неверный логин или пароль, BAD_CREDENTIALS
           content:
@@ -144,6 +150,7 @@ paths:
                       items:
                         type: array
                         items: { $ref: '#/components/schemas/TaskSummary' }
+        '400': { $ref: '#/components/responses/InvalidParameters' }
 
   /api/tasks/{taskId}:
     get:
@@ -247,6 +254,7 @@ paths:
                       items:
                         type: array
                         items: { $ref: '#/components/schemas/ProblemListItem' }
+        '400': { $ref: '#/components/responses/InvalidParameters' }
 
   /api/operator/problems/{problemId}/dismiss:
     post:
@@ -354,6 +362,7 @@ paths:
                       items:
                         type: array
                         items: { $ref: '#/components/schemas/ExchangeSummary' }
+        '400': { $ref: '#/components/responses/InvalidParameters' }
 
   /api/operator/exchanges/{taskId}:
     get:
@@ -385,6 +394,7 @@ paths:
                 revision: { type: integer, format: int64 }
       responses:
         '200': { $ref: '#/components/responses/Exchange' }
+        '400': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/ActionConflict' }
 
@@ -427,6 +437,7 @@ paths:
                       items:
                         type: array
                         items: { $ref: '#/components/schemas/UnprocessedMessage' }
+        '400': { $ref: '#/components/responses/InvalidParameters' }
 
   /api/operator/unprocessed-messages/{messageId}/close:
     post:
@@ -514,6 +525,7 @@ paths:
                       items:
                         type: array
                         items: { $ref: '#/components/schemas/Finding' }
+        '400': { $ref: '#/components/responses/InvalidParameters' }
         '404': { $ref: '#/components/responses/Error' }
 
 components:
@@ -558,6 +570,11 @@ components:
   responses:
     Error:
       description: Ошибка, смысл в поле code
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    InvalidParameters:
+      description: Неверные параметры запроса, VALIDATION; значения не исправляются молча
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }

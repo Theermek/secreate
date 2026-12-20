@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Проверка, которая всё пропускает, хуже отсутствующей: здесь важны прежде всего отказы. */
 class OpenApiContractTest {
@@ -98,14 +100,67 @@ class OpenApiContractTest {
         assertThatCode(
                         () -> {
                             app.assertResponse(
-                                    "listMyTasks", 401, PROBLEM, problem("UNAUTHENTICATED"));
-                            app.assertResponse("createTask", 403, PROBLEM, problem("CSRF"));
+                                    "listMyTasks", 401, PROBLEM, problem(401, "UNAUTHENTICATED"));
+                            app.assertResponse(
+                                    "login", 401, PROBLEM, problem(401, "BAD_CREDENTIALS"));
+                            app.assertResponse("createTask", 403, PROBLEM, problem(403, "CSRF"));
+                            app.assertResponse("getReport", 500, PROBLEM, problem(500, "INTERNAL"));
                         })
                 .doesNotThrowAnyException();
         rejects(
-                () -> app.assertResponse("createTask", 403, PROBLEM, problem("NOT_FOUND")),
+                () -> app.assertResponse("createTask", 403, PROBLEM, problem(403, "NOT_FOUND")),
+                "ожидался");
+        rejects(
+                () -> app.assertResponse("getReport", 500, PROBLEM, problem(500, "NOT_FOUND")),
                 "ожидался");
         rejects(() -> app.assertResponse("createTask", 403, PROBLEM, "{}"), "'code'");
+        // У внешней системы общих ответов нет.
+        rejects(
+                () ->
+                        external.assertResponse(
+                                "getOperation", 500, PROBLEM, problem(500, "INTERNAL")),
+                "такого ответа нет");
+    }
+
+    @Test
+    void rejectsStatusInBodyThatDiffersFromTheAnswer() {
+        rejects(
+                () -> app.assertResponse("getMyTask", 404, PROBLEM, problem(400, "NOT_FOUND")),
+                "другой статус");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "login",
+                "listMyTasks",
+                "listProblems",
+                "listExchanges",
+                "listUnprocessedMessages",
+                "sendNow",
+                "getReconciliation"
+            })
+    void appDescribesInvalidRequests(String operationId) {
+        assertThatCode(() ->
+                        app.assertResponse(operationId, 400, PROBLEM, problem(400, "VALIDATION")))
+                .doesNotThrowAnyException();
+        rejects(
+                () -> app.assertResponse(operationId, 400, PROBLEM, problem(400, "NOT_FOUND")),
+                "ожидался");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"getOperation", "listOperations", "listExecutions"})
+    void externalSystemDescribesInvalidRequests(String operationId) {
+        assertThatCode(() ->
+                        external.assertResponse(
+                                operationId, 400, PROBLEM, problem(400, "MALFORMED_REQUEST")))
+                .doesNotThrowAnyException();
+        rejects(
+                () ->
+                        external.assertResponse(
+                                operationId, 400, PROBLEM, problem(400, "OPERATION_NOT_FOUND")),
+                "ожидался");
     }
 
     private void rejectsState(String body, String reason) {
@@ -123,6 +178,11 @@ class OpenApiContractTest {
     }
 
     private static String problem(String code) {
-        return "{\"status\": 404, \"code\": \"%s\", \"detail\": \"Пояснение\"}".formatted(code);
+        return problem(404, code);
+    }
+
+    private static String problem(int status, String code) {
+        return "{\"status\": %d, \"code\": \"%s\", \"detail\": \"Пояснение\"}"
+                .formatted(status, code);
     }
 }
