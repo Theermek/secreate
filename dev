@@ -10,6 +10,7 @@ usage() {
 ./dev fix          исправить форматирование, обновить типы интерфейса из OpenAPI
 ./dev verify       всё, включая тесты с БД и сценарии на стенде, нужен Docker
 ./dev scenario     сценарии на своём стенде: все или названные (./dev scenario S03)
+./dev demo         стенд с демонстрационными ситуациями, остаётся работать
 ./dev doctor       проверить инструменты, Docker и место на диске
 ./dev worktree     рабочие копии для параллельной работы: add, remove, list
 ./dev commits      проверить историю: формат, трейлеры, личная почта
@@ -255,11 +256,11 @@ good_track() {
 
 worktree_add() {
     branch=${1:?укажите ветку, например feat/outbox}
-    # Имя, которое кончается на verify, совпало бы со стендом ./dev verify.
+    # Имя, которое кончается на verify или demo, совпало бы со стендом этих команд.
     track=${branch#*/}
     if [ "$track" = "$branch" ] || ! good_track "${branch%%/*}" || ! good_track "$track" ||
-        [ "${track%verify}" != "$track" ]; then
-        echo "Нужна ветка вида тип/имя: строчная латиница, цифры, дефис; имя не кончается на verify." >&2
+        [ "${track%verify}" != "$track" ] || [ "${track%demo}" != "$track" ]; then
+        echo "Нужна ветка вида тип/имя: строчная латиница, цифры, дефис; имя не кончается на verify и demo." >&2
         exit 1
     fi
     copy=$(copies_dir)/$track
@@ -329,6 +330,9 @@ worktree_remove() {
     project=$(env_value COMPOSE_PROJECT_NAME "$copy")
     project=${project:-secreate-$track}
     docker compose -p "$project" -f "$copy/compose.yaml" --project-directory "$copy" down
+    if [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$project-demo")" ]; then
+        docker compose -p "$project-demo" -f "$copy/compose.yaml" --project-directory "$copy" down
+    fi
     git worktree remove "$copy"
     rmdir "$(copies_dir)" 2>/dev/null || true
     echo "Копия $track удалена, ветка $branch осталась."
@@ -336,23 +340,32 @@ worktree_remove() {
         echo "Остались данные. С разрешения пользователя: docker volume rm ${project}_postgres"
     fi
     images=
-    for service in app emulator web verify-app verify-emulator verify-web; do
+    for service in app emulator web verify-app verify-emulator verify-web demo-app demo-emulator demo-web; do
         if docker image inspect "$project-$service" >/dev/null 2>&1; then images="$images $project-$service"; fi
     done
     [ -z "$images" ] || echo "Остались образы. С разрешения пользователя: docker image rm$images"
 }
 
-# Поднимает стенд с нуля под отдельным именем и на свободных портах,
-# работающий стенд не затрагивает.
+# Поднимает стенд с нуля под отдельным именем, задаёт web и emulator.
+# smoke verify (по умолчанию) берёт свободные порты и гасит стенд при выходе,
+# работающий не затрагивает. smoke demo берёт обычные порты и оставляет работать.
 smoke() {
+    mode=${1:-verify}
     # .env важнее окружения: одно имя на две копии столкнуло бы их проверки.
     project=$(env_value COMPOSE_PROJECT_NAME .)
-    COMPOSE_PROJECT_NAME=${project:-${COMPOSE_PROJECT_NAME:-secreate}}-verify
-    COMPOSE_FILE=compose.yaml:ops/compose.verify.yaml${MAVEN_SEED:+:ops/compose.seed.yaml}
-    APP_PORT=0 EMULATOR_PORT=0 WEB_PORT=0 POSTGRES_PORT=0
-    export COMPOSE_PROJECT_NAME COMPOSE_FILE APP_PORT EMULATOR_PORT WEB_PORT POSTGRES_PORT
-    trap 'docker compose down >/dev/null 2>&1' EXIT
-    trap 'exit 1' INT TERM
+    COMPOSE_PROJECT_NAME=${project:-${COMPOSE_PROJECT_NAME:-secreate}}-$mode
+    COMPOSE_FILE=compose.yaml:ops/compose.$mode.yaml
+    export COMPOSE_PROJECT_NAME COMPOSE_FILE
+    if [ "$mode" = verify ]; then
+        COMPOSE_FILE=$COMPOSE_FILE${MAVEN_SEED:+:ops/compose.seed.yaml}
+        APP_PORT=0 EMULATOR_PORT=0 WEB_PORT=0 POSTGRES_PORT=0
+        export APP_PORT EMULATOR_PORT WEB_PORT POSTGRES_PORT
+        trap 'docker compose down >/dev/null 2>&1' EXIT
+        trap 'exit 1' INT TERM
+    else
+        # База в памяти: новые контейнеры — пустые базы.
+        docker compose down >/dev/null 2>&1
+    fi
     # --quiet скрыл бы и причину падения, поэтому вывод копится и показывается при сбое.
     log=$(mktemp)
     if ! docker compose --progress plain build >"$log" 2>&1; then
@@ -371,6 +384,24 @@ smoke() {
     for url in "$web/" "$web/api/health" "$emulator/actuator/health"; do
         curl -fsS -o /dev/null "$url" || { echo "Стенд не отвечает: $url" >&2; exit 1; }
     done
+}
+
+# Стенд с демонстрационными ситуациями из scenarios/demo.py.
+demo() {
+    require_space
+    smoke demo
+    WEB_URL=$web EMULATOR_URL=$emulator python3 -B scenarios/demo.py || {
+        docker compose logs --tail 50 app emulator >&2
+        exit 1
+    }
+    cat <<TEXT
+
+Стенд готов, логины initiator1, initiator2, operator1, пароль demo.
+Интерфейс: $web
+Эмулятор:  $emulator
+Остановить: docker compose -p $COMPOSE_PROJECT_NAME down
+Повторный запуск начинает с пустых баз.
+TEXT
 }
 
 # Сценарии из scenarios/ на стенде из smoke, все или названные.
@@ -494,6 +525,7 @@ case "$command" in
     fix) fix ;;
     verify) verify ;;
     scenario) scenario "$@" ;;
+    demo) demo ;;
     doctor) doctor ;;
     worktree) worktree "$@" ;;
     commits) ./tools/check-commits.sh "$@" ;;
