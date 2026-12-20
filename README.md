@@ -20,8 +20,7 @@ docker compose up --build
 | Эмулятор внешней системы | http://localhost:8101/actuator/health | `EMULATOR_PORT` |
 | PostgreSQL | localhost:8103 | `POSTGRES_PORT` |
 
-**Тестовые доступы.** Пароль у всех `demo`. Вход появится вместе с задачей Я1
-из [плана](docs/spec/plan.md), до неё этих пользователей нет.
+**Тестовые доступы.** Пароль у всех `demo`.
 
 | Логин | Роль |
 |---|---|
