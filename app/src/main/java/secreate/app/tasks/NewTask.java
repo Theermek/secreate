@@ -1,7 +1,6 @@
 package secreate.app.tasks;
 
 import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -42,7 +41,7 @@ record NewTask(
                         parseKind(errors),
                         Inputs.text("subject", subject, 200, errors),
                         Inputs.text("description", description, 4000, errors),
-                        parseDueDate(errors));
+                        dueDate == null ? null : Inputs.date("dueDate", dueDate, errors));
         return new Draft(content, parseCorrects(errors), List.copyOf(errors));
     }
 
@@ -53,22 +52,6 @@ record NewTask(
             }
         }
         errors.add(new FieldError("kind", "Выберите вид работы"));
-        return null;
-    }
-
-    private LocalDate parseDueDate(List<FieldError> errors) {
-        if (dueDate == null) {
-            return null;
-        }
-        // ISO допускает и год из девяти цифр, контракт и PostgreSQL — нет.
-        if (dueDate.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) {
-            try {
-                return LocalDate.parse(dueDate);
-            } catch (DateTimeParseException wrong) {
-                // Например, 30 февраля: ошибка общая с неверной записью.
-            }
-        }
-        errors.add(new FieldError("dueDate", "Укажите дату в виде ГГГГ-ММ-ДД"));
         return null;
     }
 
