@@ -3,6 +3,7 @@ package secreate.app.exchange;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -13,7 +14,9 @@ import org.springframework.test.context.TestPropertySource;
 import secreate.app.ApiClient.Reply;
 import secreate.app.exchange.ExternalStub.Answer;
 import secreate.app.exchange.ExternalStub.Hold;
+import secreate.app.time.AppTime;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * D12. Своё свойство даёт свою БД: сверка касается всех заданий, чужие здесь помешали бы. Один
@@ -25,6 +28,11 @@ class ReconciliationIT extends ExchangeTest {
     private static final String PATH = "/api/operator/reconciliations";
 
     @Autowired Reconciler reconciler;
+    @Autowired Reconciliations reconciliations;
+    @Autowired Comparison comparison;
+    @Autowired CallSlots slots;
+    @Autowired JsonMapper json;
+    @Autowired AppTime time;
 
     private Reply start() {
         return operator.postRaw("startReconciliation", PATH, "", Map.of());
@@ -35,7 +43,10 @@ class ReconciliationIT extends ExchangeTest {
     }
 
     private JsonNode await(Reply started) throws InterruptedException {
-        var id = started.expect(202).body().path("id").asLong();
+        return await(started.expect(202).body().path("id").asLong());
+    }
+
+    private JsonNode await(long id) throws InterruptedException {
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (true) {
             var details = details(id);
@@ -365,6 +376,42 @@ class ReconciliationIT extends ExchangeTest {
         }
         assertThat(openProblems(task)).isEmpty();
         receive(task, 3, "SUCCEEDED");
+    }
+
+    /** Любой сбой, даже ошибка JVM, не мешает начать следующую сверку без перезапуска. */
+    @Test
+    void nextRunStartsAfterAnyFailure() throws Exception {
+        var failures =
+                new ArrayDeque<Throwable>(
+                        List.of(
+                                new IllegalStateException("Сбой"),
+                                new OutOfMemoryError("Имитация"),
+                                new AssertionError("Сбой")));
+        var failing =
+                new ExternalSystem(settings, json) {
+                    @Override
+                    ExternalAnswer list(long after) {
+                        switch (failures.poll()) {
+                            case RuntimeException e -> throw e;
+                            case Error e -> throw e;
+                            case null, default -> {
+                                return super.list(after);
+                            }
+                        }
+                    }
+                };
+        var same = new Reconciler(reconciliations, comparison, failing, slots, json, time);
+        EXTERNAL.listing(ExternalStub.page(null));
+
+        while (!failures.isEmpty()) {
+            var failed = await(same.start("operator1").id());
+            expectStatus(failed, "FAILED");
+            assertThat(failed.path("run").path("error").asString()).contains("Внутренняя ошибка");
+        }
+
+        expectStatus(await(same.start("operator1").id()), "COMPLETED");
+        same.stop();
+        failing.close();
     }
 
     /** Прерванная перезапуском сверка закрывается при запуске, затем можно начать новую. */
