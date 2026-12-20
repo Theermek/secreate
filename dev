@@ -365,6 +365,11 @@ smoke() {
     else
         # База в памяти: новые контейнеры — пустые базы.
         docker compose down >/dev/null 2>&1
+        port=${APP_PORT:-$(env_value APP_PORT .)}
+        if port_is_busy "${port:-8100}"; then
+            echo "Порты стенда заняты. Остановите обычный стенд этой копии: docker compose down" >&2
+            exit 1
+        fi
     fi
     # --quiet скрыл бы и причину падения, поэтому вывод копится и показывается при сбое.
     log=$(mktemp)

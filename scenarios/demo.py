@@ -14,10 +14,14 @@ def act(operator, task, kind, action, reason):
 
     def done():
         card = operator.exchange(task)
-        path = "/api/operator/problems/{}/{}".format(problem(card, kind)["id"], action)
+        found = problem(card, kind)
+        if not found:
+            raise AssertionError("{}: открытой проблемы {} уже нет".format(action, kind))
+        path = "/api/operator/problems/{}/{}".format(found["id"], action)
         status, answer = operator.request(
             "POST", path, {"revision": card["revision"], "reason": reason})
-        if status == 409 and answer["code"] in ("STATE_CHANGED", "ATTEMPT_IN_PROGRESS"):
+        if status == 409 and isinstance(answer, dict) and answer.get("code") in (
+                "STATE_CHANGED", "ATTEMPT_IN_PROGRESS"):
             return False
         if status >= 300:
             raise AssertionError("{}: {} {}".format(action, status, answer))
@@ -128,7 +132,11 @@ def main():
         print("Демонстрационные данные не созданы: {}".format(error), file=sys.stderr)
         return 1
     finally:
-        emulator.reset()
+        try:
+            emulator.reset()
+        except Exception as error:
+            # Не должно заслонить причину сбоя.
+            print("Эмулятор не сброшен: {}".format(error), file=sys.stderr)
     return 0
 
 
