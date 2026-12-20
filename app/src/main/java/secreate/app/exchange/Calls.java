@@ -305,13 +305,16 @@ class Calls {
                 setNextCheck(task, next, "failures");
                 problems.updateCause(task, ProblemKind.DELIVERY_DELAYED, answer.cause());
             }
+        } else if (exchange.nextCheckAt() != null
+                && !exchange.nextCheckAt().equals(before.nextCheckAt())) {
+            // Новый запрос назначен, пока шёл этот: оператором или подтверждением приёма.
+            return;
         } else if (!exchange.waitsForResult()) {
             setNextCheck(task, null, "checks");
-        } else if (before.delivery() == Delivery.CONFIRMED) {
+        } else {
             var next = now.plus(schedule.check(exchange.checks() + 1, answer.retryAfter()));
             setNextCheck(task, next, "checks");
         }
-        // Иначе приём подтвердился только что, и первый запрос уже назначен.
     }
 
     private void setNextCheck(UUID task, OffsetDateTime at, String counter) {

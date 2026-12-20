@@ -222,17 +222,21 @@ class Problems {
     }
 
     /**
-     * Что известно сейчас: последняя ошибка обмена, если после неё не было удачи, и последнее
-     * состояние операции, полученное любым путём. Запоздавшие сообщения не в счёт.
+     * Что известно сейчас: последняя ошибка обмена и последнее состояние операции, полученное любым
+     * путём. Ошибка отправки не в счёт, если приём с тех пор подтверждён, состояние — если оно
+     * пришло с опозданием.
      */
     Known known(UUID taskId) {
         return jdbc.sql(
                         """
                         SELECT e.delivery, e.result,
                                CASE WHEN e.external_outcome = 'ERROR'
-                                         AND (a.finished_at IS NULL
+                                         AND (e.delivery NOT IN ('QUEUED', 'STOPPED')
+                                              OR a.finished_at IS NULL
                                               OR e.external_asked_at >= a.finished_at)
-                                    THEN e.external_error ELSE a.error END AS last_error,
+                                    THEN e.external_error
+                                    WHEN e.delivery IN ('QUEUED', 'STOPPED')
+                                    THEN a.error END AS last_error,
                                latest.status AS external_status, latest.at AS external_status_at
                         FROM exchange e
                         LEFT JOIN LATERAL (
@@ -242,7 +246,7 @@ class Problems {
                         LEFT JOIN LATERAL (
                             SELECT status, at FROM (
                                 SELECT status, received_at AS at, id FROM external_message
-                                WHERE task_id = e.task_id
+                                WHERE task_id = e.task_id AND disposition <> 'STALE'
                                   AND (source <> 'MESSAGE'
                                        OR disposition IN ('APPLIED', 'CONFLICT'))
                                 UNION ALL

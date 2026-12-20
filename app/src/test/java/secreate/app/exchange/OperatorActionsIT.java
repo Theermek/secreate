@@ -141,6 +141,17 @@ class OperatorActionsIT extends ExchangeTest {
         return task;
     }
 
+    /** База общая: вместе с нужным могло наступить время и для заданий прошлых тестов. */
+    private Calls.Claim claimCheckOf(UUID task) {
+        while (true) {
+            var claim = calls.claimCheck().orElseThrow();
+            if (claim.taskId().equals(task)) {
+                return claim;
+            }
+            worker.execute(claim);
+        }
+    }
+
     private static <T> List<T> together(List<Callable<T>> actions) throws Exception {
         var start = new CyclicBarrier(actions.size());
         try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -436,8 +447,7 @@ class OperatorActionsIT extends ExchangeTest {
     void lostOperationHasNoResultAndGoesBackToTheAuthor() {
         var task = forgotten(Answer.unknownOperation());
         clock.advance(CHECK);
-        var late = calls.claimCheck().orElseThrow();
-        assertThat(late.taskId()).isEqualTo(task);
+        var late = claimCheckOf(task);
 
         declareLost(task).expect(200);
         worker.execute(late);
@@ -456,6 +466,59 @@ class OperatorActionsIT extends ExchangeTest {
         var asked = checks(task);
         workAfter(Duration.ofHours(1));
         assertThat(checks(task)).as("сами запросы прекращены").isEqualTo(asked);
+    }
+
+    /** Нажатие во время идущего запроса не теряется: после него уходит ещё один. */
+    @Test
+    void statusRequestedDuringTheCheckIsAskedAgain() {
+        for (var lost : List.of(true, false)) {
+            var task = forgotten(Answer.unknownOperation());
+            clock.advance(CHECK);
+            var running = claimCheckOf(task);
+            if (lost) {
+                declareLost(task).expect(200);
+            }
+            checkStatus(task).expect(200);
+
+            worker.execute(running);
+            work();
+
+            assertThat(checks(task)).isEqualTo(3);
+            expectDelivery(task, "CONFIRMED");
+        }
+    }
+
+    /** Сообщение обогнало ответ на отправку: последним известным остаётся оно. */
+    @Test
+    void dismissalIgnoresOvertakenAnswers() {
+        var task = newTask();
+        answer(task, Answer.state(1, "ACCEPTED"), LATER, LATER, LATER, LATER);
+        var claim = calls.claimSubmission().orElseThrow();
+        assertThat(claim.taskId()).isEqualTo(task);
+        receive(task, 2, "IN_PROGRESS");
+        clock.advance(Duration.ofSeconds(1));
+        worker.execute(claim);
+        workAfter(Duration.ofMinutes(30));
+
+        dismiss(task, "RESULT_OVERDUE", "Ждём").expect(200);
+
+        var known = problem(task, "RESULT_OVERDUE").path("dismissal").path("known");
+        assertThat(known.path("externalStatus").asString()).isEqualTo("IN_PROGRESS");
+        assertThat(known.path("lastError").asString()).isNotBlank();
+    }
+
+    @Test
+    void dismissalForgetsSubmissionErrorAfterAcceptance() {
+        var task = newTask();
+        answer(task, Answer.disconnect());
+        work();
+        receive(task, 2, "IN_PROGRESS");
+        workAfter(Duration.ofMinutes(30));
+
+        dismiss(task, "RESULT_OVERDUE", "Ждём").expect(200);
+
+        var known = problem(task, "RESULT_OVERDUE").path("dismissal").path("known");
+        assertThat(known.path("lastError").isNull()).isTrue();
     }
 
     /** D11, D16, D17: ответ на наш запрос оживляет, отсчёт до сигнала начинается заново. */
