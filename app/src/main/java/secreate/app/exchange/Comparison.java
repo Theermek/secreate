@@ -82,7 +82,11 @@ class Comparison {
                     theirs(state) + ". У нас такой операции нет");
             return;
         }
-        if (known.createdAt().isAfter(run.startedAt())) {
+        // Пока обрабатывался список, запрос статуса мог узнать, что операцию уже забыли.
+        var forgottenSince =
+                known.externalOutcome() == Knowledge.NOT_FOUND
+                        && known.externalAskedAt().isAfter(askedAt);
+        if (known.createdAt().isAfter(run.startedAt()) || forgottenSince) {
             return;
         }
         var now = time.now();

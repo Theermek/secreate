@@ -223,19 +223,78 @@ class ReconciliationIT extends ExchangeTest {
     @Test
     void tasksCreatedAfterTheStartDoNotTakePart() throws Exception {
         var hold = new Hold();
-        EXTERNAL.listing(Answer.held(hold, ExternalStub.page(1L)), ExternalStub.page(null));
+        EXTERNAL.listing(Answer.held(hold, ExternalStub.page(1L)));
         var started = start();
         hold.awaitRequest();
         clock.advance(Duration.ofSeconds(1));
-        var task = accepted();
-        answer(task, Answer.unknownOperation());
+        var absent = accepted();
+        var listed = accepted();
+        EXTERNAL.listing(ExternalStub.page(null, state(listed, 3, "SUCCEEDED")));
         hold.release();
 
         var result = await(started);
 
+        assertThat(findings(result, absent)).isEmpty();
+        assertThat(checks(absent)).isZero();
+        assertThat(findings(result, listed)).isEmpty();
+        expectState(listed, "IN_PROGRESS");
+        receive(absent, 3, "SUCCEEDED");
+        receive(listed, 3, "SUCCEEDED");
+    }
+
+    /** Пока сверка ждала ответа 404, пришло сообщение: операция не потеряна. */
+    @Test
+    void messageDuringTheQuestionOutweighsNotFound() throws Exception {
+        var task = accepted();
+        var hold = new Hold();
+        answer(task, Answer.held(hold, Answer.unknownOperation()));
+        EXTERNAL.listing(ExternalStub.page(null));
+        var started = start();
+        hold.awaitRequest();
+        clock.advance(Duration.ofSeconds(1));
+        receive(task, 2, "IN_PROGRESS");
+        hold.release();
+
+        var result = await(started);
+
+        expectStatus(result, "COMPLETED");
         assertThat(findings(result, task)).isEmpty();
-        assertThat(checks(task)).isZero();
+        assertThat(openProblems(task)).isEmpty();
+        assertThat(exchange(task).path("differences")).isEmpty();
         receive(task, 3, "SUCCEEDED");
+    }
+
+    /** Список прочитан раньше, чем запрос статуса узнал более новое: оно и остаётся. */
+    @Test
+    void staleListDoesNotReplaceNewerAnswers() throws Exception {
+        var forgotten = accepted();
+        var advanced = accepted();
+        answer(forgotten, Answer.unknownOperation());
+        answer(advanced, Answer.state(2, "IN_PROGRESS"));
+        var hold = new Hold();
+        EXTERNAL.listing(
+                Answer.held(
+                        hold,
+                        ExternalStub.page(
+                                null,
+                                state(forgotten, 1, "ACCEPTED"),
+                                state(advanced, 1, "ACCEPTED"))));
+        var started = start();
+        hold.awaitRequest();
+        workAfter(Duration.ofMinutes(5));
+        assertThat(openProblems(forgotten)).containsExactly("OPERATION_LOST");
+        hold.release();
+
+        var result = await(started);
+
+        expectStatus(result, "COMPLETED");
+        assertThat(findings(result, forgotten)).isEmpty();
+        assertThat(openProblems(forgotten)).containsExactly("OPERATION_LOST");
+        assertThat(findings(result, advanced)).isEmpty();
+        var external = exchange(advanced).path("external");
+        assertThat(external.path("version").asLong()).isEqualTo(2);
+        receive(forgotten, 3, "SUCCEEDED");
+        receive(advanced, 3, "SUCCEEDED");
     }
 
     /** Одновременно идёт одна сверка. */

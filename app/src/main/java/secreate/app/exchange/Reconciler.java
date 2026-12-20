@@ -80,21 +80,32 @@ class Reconciler implements SmartInitializingSingleton {
     }
 
     private void execute(Run run) {
+        String error = null;
         try {
             compareAll(run);
-            reconciliations.complete(run.id());
         } catch (FailedException e) {
-            reconciliations.fail(run.id(), e.getMessage());
+            error = e.getMessage();
         } catch (RuntimeException e) {
             LOG.error("Сверка {} прервана", run.id(), e);
-            reconciliations.fail(run.id(), "Внутренняя ошибка приложения");
-        } finally {
-            finished();
+            error = "Внутренняя ошибка приложения";
         }
+        finish(run, error);
     }
 
-    private synchronized void finished() {
-        running = false;
+    /** Вместе: увидев конец сверки, оператор сразу может начать новую. */
+    private synchronized void finish(Run run, String error) {
+        try {
+            if (error == null) {
+                reconciliations.complete(run.id());
+            } else {
+                reconciliations.fail(run.id(), error);
+            }
+        } catch (RuntimeException e) {
+            // Строку закроет следующая сверка или запуск приложения.
+            LOG.error("Конец сверки {} не записан", run.id(), e);
+        } finally {
+            running = false;
+        }
     }
 
     private void compareAll(Run run) {
