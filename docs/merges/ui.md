@@ -9,7 +9,7 @@
 - Проверено: `./dev check` с новыми тестами отчёта и сверки (номеров в `verification.md` у них нет), CI. Три круга ревью, все замечания исправлены, открытых нет. Отчёт оператора и сверка пройдены вручную на поддельном API.
 - Посмотреть в первую очередь: период отчёта по умолчанию, `web/src/Report.tsx` (`defaultPeriod`); занятость кнопки сверки, `web/src/operator/Reconciliation.tsx`.
 - Допущения и отложенное: отчёт инициатора и ответ 409 вручную не проверены, это ручной проход Н1.
-- Сбой CI: в первом прогоне упал тест ядра `StatusCheckIT.notFoundAfterResultIsOnlyADifference` ([прогон](https://github.com/Theermek/secreate/actions/runs/50609880151)). `app` этот PR не меняет, на `main` тот же код проходил. Тест похож на нестабильный и требует разбора в треке ядра.
+- Сбой CI: в двух прогонах подряд упал тест ядра `StatusCheckIT.notFoundAfterResultIsOnlyADifference` ([первый](https://github.com/Theermek/secreate/actions/runs/50609880151), [второй](https://github.com/Theermek/secreate/actions/runs/50610208914)). Тест оказался нестабильным, исправлен в PR 29, после этого `main` подтянут в ветку.
 
 ## PR 26. И2: экраны оператора
 20.12.2026 11:34
