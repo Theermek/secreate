@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -54,7 +55,8 @@ abstract class ExchangeTest extends ApiTest {
 
     static final class MutableClock extends Clock {
 
-        private volatile Instant now = Instant.now();
+        /** Точность как у PostgreSQL: лишнее он округлил бы вверх, и срок бы ещё не наступил. */
+        private volatile Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
 
         void advance(Duration step) {
             now = now.plus(step);

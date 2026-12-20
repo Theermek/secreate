@@ -94,6 +94,24 @@ class CommitTrailerTest(TempCase):
         self.assertIn("Claude-Session", self.body())
         self.assertIn("Manual-Edit: true", self.body())
 
+    def test_merge_commit_keeps_subject_and_trailer_apart(self):
+        # При слиянии git отдаёт хуку сообщение без перевода строки в конце.
+        self.register(SID)
+        self.commit()
+        for number, message in enumerate(([], ["-m", "Merge main", "-m", "Why"])):
+            self.git("switch", "-q", "-c", f"side{number}")
+            self.commit("-m", "side")
+            self.git("switch", "-q", "main")
+            self.commit("-m", "main")
+            self.git("merge", "-q", "--no-edit", *message, f"side{number}",
+                     CLAUDE_CODE_SESSION_ID=SID)
+            parents, subject, trailer = self.git(
+                "log", "-1", "--format=%p%n%s%n%(trailers:key=Claude-Session,valueonly)",
+            ).stdout.splitlines()[:3]
+            self.assertEqual(len(parents.split()), 2)
+            self.assertNotIn("Claude-Session", subject)
+            self.assertEqual(trailer, SID)
+
     def test_registry_is_shared_between_worktrees(self):
         env = {"CLAUDE_CODE_SESSION_ID": SID, "SECREATE_SESSIONS_DIR": ""}
         write_jsonl(self.tmp / "secreate-sessions/events" / f"{SID}.jsonl", [{"event": "Stop"}])

@@ -23,4 +23,8 @@ MSG
     trailer="Claude-Session: $session"
 fi
 
+# При слиянии сообщение приходит без перевода строки в конце,
+# и трейлер приклеился бы к последней строке, часто к заголовку.
+[ -z "$(tail -c 1 "$1")" ] || echo >>"$1"
+
 git interpret-trailers --in-place --if-exists addIfDifferent --trailer "$trailer" "$1"
