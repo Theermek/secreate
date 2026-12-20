@@ -78,6 +78,18 @@ class Problems {
                 now);
     }
 
+    /** Внешняя система не знает операцию, которую приняла. */
+    void openLost(UUID taskId, OffsetDateTime now) {
+        open(
+                taskId,
+                ProblemKind.OPERATION_LOST,
+                Cause.NONE,
+                ProblemKind.OPERATION_LOST.title(),
+                TaskEvent.CLARIFYING,
+                "Внешняя система потеряла сведения о задании, разбирается оператор",
+                now);
+    }
+
     /** Попытки, после которых неизвестно, дошло ли задание. */
     long uncertainAttempts(UUID taskId) {
         return jdbc.sql(

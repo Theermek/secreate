@@ -165,6 +165,28 @@ sealed interface ExternalAnswer {
                 response.retryAfter());
     }
 
+    /**
+     * Страница списка операций.
+     *
+     * @param page null, если её не удалось получить
+     * @param error почему, null вместе со страницей
+     */
+    record Listed(ExternalState.Page page, String error) {}
+
+    static Listed listed(ExternalAnswer answer, long after, JsonMapper json) {
+        return switch (answer) {
+            case NoResponse none -> new Listed(null, none.error());
+            case Response response when response.status() == 200 -> {
+                try {
+                    yield new Listed(ExternalState.parsePage(json, response.body(), after), null);
+                } catch (UnreadableException e) {
+                    yield new Listed(null, e.getMessage());
+                }
+            }
+            case Response response -> new Listed(null, describe(response, json));
+        };
+    }
+
     private static Cause cause(int status) {
         return switch (status) {
             case 401, 403 -> Cause.ACCESS_DENIED;

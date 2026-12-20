@@ -1,5 +1,7 @@
 package secreate.app.api;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 import secreate.app.api.ApiProblem.FieldError;
 
@@ -19,6 +21,20 @@ public final class Inputs {
             errors.add(new FieldError(field, "Недопустимые символы"));
         }
         return text;
+    }
+
+    /** Дата ГГГГ-ММ-ДД или null, если она неверна. Ошибка добавляется в {@code errors}. */
+    public static LocalDate date(String field, String value, List<FieldError> errors) {
+        // ISO допускает и год из девяти цифр, контракт и PostgreSQL — нет.
+        if (value != null && value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) {
+            try {
+                return LocalDate.parse(value);
+            } catch (DateTimeParseException wrong) {
+                // Например, 30 февраля: ошибка общая с неверной записью.
+            }
+        }
+        errors.add(new FieldError(field, "Укажите дату в виде ГГГГ-ММ-ДД"));
+        return null;
     }
 
     /**

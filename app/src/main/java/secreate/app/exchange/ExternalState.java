@@ -3,6 +3,8 @@ package secreate.app.exchange;
 import java.time.DateTimeException;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import secreate.app.api.Texts;
 import tools.jackson.core.JacksonException;
@@ -38,6 +40,35 @@ record ExternalState(
         var message = tree(json, body);
         uuid(message, "messageId");
         return parse(message);
+    }
+
+    /**
+     * Страница списка операций.
+     *
+     * @param next с чего начинается следующая, null у последней
+     */
+    record Page(List<ExternalState> items, Long next) {}
+
+    /** Одна непонятная операция делает непонятной всю страницу: пропуск выглядел бы как потеря. */
+    static Page parsePage(JsonMapper json, byte[] body, long after) throws UnreadableException {
+        var page = tree(json, body);
+        var list = page.path("items");
+        if (!list.isArray()) {
+            throw new UnreadableException("Поле items должно быть списком");
+        }
+        var items = new ArrayList<ExternalState>();
+        for (var item : list) {
+            items.add(parse(item));
+        }
+        var next = page.path("next");
+        if (next.isNull()) {
+            return new Page(items, null);
+        }
+        // Без роста next чтение списка никогда бы не закончилось.
+        if (!next.isIntegralNumber() || !next.canConvertToLong() || next.longValue() <= after) {
+            throw new UnreadableException("Поле next должно расти от страницы к странице");
+        }
+        return new Page(items, next.longValue());
     }
 
     private static JsonNode tree(JsonMapper json, byte[] body) throws UnreadableException {

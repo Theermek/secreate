@@ -8,6 +8,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import secreate.app.exchange.Journal.Entry;
+import secreate.app.exchange.MessageRules.Decision;
 import secreate.app.exchange.MessageRules.Disposition;
 
 /**
@@ -33,7 +34,7 @@ class Facts {
     /**
      * @param attemptId попытка, на которую это ответ, или null
      */
-    Disposition apply(
+    Decision apply(
             Locked exchange,
             ExternalState state,
             MessageSource source,
@@ -93,7 +94,7 @@ class Facts {
                     "Внешняя система прислала противоречивые сведения, результат уточняется",
                     now);
         }
-        return disposition;
+        return decision;
     }
 
     private void confirm(Locked exchange, Long message, OffsetDateTime now) {

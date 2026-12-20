@@ -26,6 +26,11 @@ class ExternalSystem {
     /** Ответ контракта намного меньше: предел защищает память, а не проверяет содержание. */
     private static final int MAX_BODY = 1 << 20;
 
+    /** Страница из 500 операций с самым длинным details, даже записанным как \\uXXXX. */
+    private static final int MAX_PAGE = 8 << 20;
+
+    private static final int PAGE_SIZE = 500;
+
     private final ExchangeSettings settings;
     private final JsonMapper json;
     private final HttpClient http;
@@ -42,14 +47,24 @@ class ExternalSystem {
 
     ExternalAnswer submit(UUID operationId, UUID attemptId, OperationContent content) {
         return call(
-                request(operationId)
+                request("/" + operationId)
                         .header("Attempt-Id", attemptId.toString())
                         .header("Content-Type", "application/json")
-                        .PUT(BodyPublishers.ofByteArray(json.writeValueAsBytes(content))));
+                        .PUT(BodyPublishers.ofByteArray(json.writeValueAsBytes(content))),
+                MAX_BODY);
     }
 
     ExternalAnswer ask(UUID operationId) {
-        return call(request(operationId).GET());
+        return call(request("/" + operationId).GET(), MAX_BODY);
+    }
+
+    /**
+     * Страница всех операций.
+     *
+     * @param after next предыдущей страницы, 0 для первой
+     */
+    ExternalAnswer list(long after) {
+        return call(request("?after=" + after + "&limit=" + PAGE_SIZE).GET(), MAX_PAGE);
     }
 
     @PreDestroy
@@ -57,21 +72,21 @@ class ExternalSystem {
         http.close();
     }
 
-    private HttpRequest.Builder request(UUID operationId) {
+    private HttpRequest.Builder request(String suffix) {
         return HttpRequest.newBuilder(
                         URI.create(
                                 settings.url().toString().replaceAll("/+$", "")
-                                        + "/api/v1/operations/"
-                                        + operationId))
+                                        + "/api/v1/operations"
+                                        + suffix))
                 .header("Authorization", "Bearer " + settings.appToken());
     }
 
-    private ExternalAnswer call(HttpRequest.Builder request) {
+    private ExternalAnswer call(HttpRequest.Builder request, int maxBody) {
         var limit = settings.connectTimeout().plus(settings.responseTimeout());
         var pending =
                 http.sendAsync(
                         request.build(),
-                        BodyHandlers.limiting(BodyHandlers.ofByteArray(), MAX_BODY));
+                        BodyHandlers.limiting(BodyHandlers.ofByteArray(), maxBody));
         try {
             // Общий срок, а не тайм-аут запроса: тот не ограничивает чтение тела.
             var response = pending.get(limit.toMillis(), TimeUnit.MILLISECONDS);

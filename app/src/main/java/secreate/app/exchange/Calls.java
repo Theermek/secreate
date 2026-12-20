@@ -28,6 +28,7 @@ class Calls {
     private final Journal journal;
     private final Problems problems;
     private final Facts facts;
+    private final LastAnswer lastAnswer;
     private final AppTime time;
 
     Calls(
@@ -37,6 +38,7 @@ class Calls {
             Journal journal,
             Problems problems,
             Facts facts,
+            LastAnswer lastAnswer,
             AppTime time) {
         this.jdbc = jdbc;
         this.settings = settings;
@@ -44,6 +46,7 @@ class Calls {
         this.journal = journal;
         this.problems = problems;
         this.facts = facts;
+        this.lastAnswer = lastAnswer;
         this.time = time;
     }
 
@@ -257,8 +260,8 @@ class Calls {
         if (owner) {
             // Отставший ответ датируется началом запроса: иначе он выглядел бы новее сообщения,
             // которое пришло, пока он шёл, и карточка показала бы ложное отличие.
-            rememberAnswer(
-                    exchange, answer, isOutdated(claim, exchange, answer) ? claim.at() : now);
+            lastAnswer.remember(
+                    exchange, answer, isOutdated(claim, exchange, answer) ? claim.at() : now, now);
         }
         if (answer.state() != null) {
             facts.apply(exchange, answer.state(), MessageSource.STATUS_CHECK, null, now);
@@ -271,14 +274,7 @@ class Calls {
                 && claim.before().waitsForResult()
                 && exchange.waitsForResult()
                 && exchange.appliedVersion() == claim.before().appliedVersion()) {
-            problems.open(
-                    task,
-                    ProblemKind.OPERATION_LOST,
-                    Cause.NONE,
-                    ProblemKind.OPERATION_LOST.title(),
-                    TaskEvent.CLARIFYING,
-                    "Внешняя система потеряла сведения о задании, разбирается оператор",
-                    now);
+            problems.openLost(task, now);
         }
         problems.updateCause(task, ProblemKind.RESULT_OVERDUE, answer.cause());
         planAfterCheck(claim.before(), answer, now);
@@ -330,48 +326,6 @@ class Calls {
     private static boolean isOutdated(Claim claim, Locked exchange, Checked answer) {
         return exchange.appliedVersion() > claim.before().appliedVersion()
                 && (answer.state() == null || answer.state().version() < exchange.appliedVersion());
-    }
-
-    private void rememberAnswer(Locked before, Checked answer, OffsetDateTime now) {
-        var task = before.taskId();
-        var state = answer.state();
-        jdbc.sql(
-                        """
-                        UPDATE exchange
-                        SET external_outcome = :outcome, external_cause = :cause,
-                            external_error = :error, external_asked_at = :now,
-                            external_status = :status, external_version = :version,
-                            external_occurred_at = :occurred, external_details = :details
-                        WHERE task_id = :task
-                        """)
-                .param("outcome", answer.knowledge().name())
-                .param("cause", answer.cause().name())
-                .param("error", answer.error(), Types.VARCHAR)
-                .param("now", now)
-                .param("status", state == null ? null : state.status().name(), Types.VARCHAR)
-                .param("version", state == null ? null : state.version(), Types.BIGINT)
-                .param(
-                        "occurred",
-                        state == null ? null : state.occurredAt(),
-                        Types.TIMESTAMP_WITH_TIMEZONE)
-                .param("details", state == null ? null : state.details(), Types.VARCHAR)
-                .param("task", task)
-                .update();
-        // Найденное состояние запишется как сообщение, повторы той же неудачи — нет.
-        var changed =
-                answer.knowledge() != before.externalOutcome()
-                        || answer.cause() != before.externalCause();
-        if (changed && answer.knowledge() != Knowledge.FOUND) {
-            journal.add(
-                    task,
-                    now,
-                    new Entry(
-                            Journal.AUTO,
-                            HistoryType.STATUS_CHECKED,
-                            answer.knowledge() == Knowledge.NOT_FOUND
-                                    ? "Запрос статуса: внешняя система не знает операцию"
-                                    : "Запрос статуса не удался: " + answer.error()));
-        }
     }
 
     /** Задания, чьи попытки прерваны, а захват истёк. */

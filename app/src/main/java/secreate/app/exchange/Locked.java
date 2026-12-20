@@ -16,6 +16,7 @@ import org.springframework.jdbc.core.simple.JdbcClient.StatementSpec;
 record Locked(
         UUID taskId,
         UUID operationId,
+        OffsetDateTime createdAt,
         long revision,
         Delivery delivery,
         ExternalStatus result,
@@ -26,13 +27,14 @@ record Locked(
         OffsetDateTime alertSince,
         OffsetDateTime nextCheckAt,
         ExternalAnswer.Knowledge externalOutcome,
+        OffsetDateTime externalAskedAt,
         Cause externalCause) {
 
     private static final String SELECT =
             """
-            SELECT e.task_id, t.operation_id, e.revision, e.delivery, e.result, e.applied_version,
-                   e.failures, e.checks, e.lease_token, e.alert_since, e.next_check_at,
-                   e.external_outcome, e.external_cause
+            SELECT e.task_id, t.operation_id, t.created_at, e.revision, e.delivery, e.result,
+                   e.applied_version, e.failures, e.checks, e.lease_token, e.alert_since,
+                   e.next_check_at, e.external_outcome, e.external_asked_at, e.external_cause
             FROM exchange e JOIN task t ON t.id = e.task_id
             """;
 

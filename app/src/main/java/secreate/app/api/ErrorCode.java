@@ -16,6 +16,7 @@ public enum ErrorCode {
     STATE_CHANGED(HttpStatus.CONFLICT),
     ATTEMPT_IN_PROGRESS(HttpStatus.CONFLICT),
     ACTION_NOT_ALLOWED(HttpStatus.CONFLICT),
+    RECONCILIATION_RUNNING(HttpStatus.CONFLICT),
     INTERNAL(HttpStatus.INTERNAL_SERVER_ERROR);
 
     private final HttpStatus status;
