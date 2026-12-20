@@ -25,6 +25,7 @@ secreate:
   # Значения из docs/spec/states.md. Любое можно задать переменной, например
   # SECREATE_EXCHANGE_FIRSTRETRYDELAY=1s.
   exchange:
+    automatic: true
     url: ${EXTERNAL_URL:http://localhost:${EMULATOR_PORT:8101}}
     app-token: ${APP_TOKEN:local-app-token}
     external-token: ${EXTERNAL_TOKEN:local-external-token}
