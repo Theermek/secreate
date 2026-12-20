@@ -109,6 +109,30 @@ export async function listUnprocessed(
   )) as Answer<'listUnprocessedMessages'>;
 }
 
+export async function startReconciliation(): Promise<void> {
+  await request('POST', '/api/operator/reconciliations');
+}
+
+export async function listReconciliations(
+  signal: AbortSignal,
+): Promise<Answer<'listReconciliations'>> {
+  return (await request('GET', '/api/operator/reconciliations', {
+    signal,
+  })) as Answer<'listReconciliations'>;
+}
+
+export async function getReconciliation(
+  reconciliationId: number,
+  query: Query<'getReconciliation'>,
+  signal: AbortSignal,
+): Promise<Answer<'getReconciliation'>> {
+  return (await request(
+    'GET',
+    `/api/operator/reconciliations/${reconciliationId}?${search(query)}`,
+    { signal },
+  )) as Answer<'getReconciliation'>;
+}
+
 export async function closeUnprocessed(
   messageId: number,
   reason: string,

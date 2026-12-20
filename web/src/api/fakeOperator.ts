@@ -9,15 +9,68 @@ import type {
   UnprocessedMessage,
 } from './client';
 import { json, problem } from './fakeResponses';
+import type { components } from './schema';
 
 /**
  * Операторская часть поддельного API. Правила состояний повторены лишь настолько,
  * чтобы на экранах было видно последствие действия.
  */
 
+type Run = components['schemas']['Reconciliation'];
+
 export interface OperatorState {
   exchanges: ExchangeDetails[];
   unprocessed: UnprocessedMessage[];
+  /** Новые первыми. */
+  runs?: Run[];
+}
+
+/** Сверка «идёт» несколько секунд, чтобы на экране был виден ход. */
+const RUN_MS = 4_000;
+
+function reconciliations(state: OperatorState): Run[] {
+  state.runs ??= [];
+  for (const run of state.runs) {
+    if (
+      run.status === 'RUNNING' &&
+      Date.now() - Date.parse(run.startedAt) >= RUN_MS
+    ) {
+      run.status = 'COMPLETED';
+      run.finishedAt = new Date().toISOString();
+      run.compared = state.exchanges.length + 1;
+      run.counts = {
+        updated: 0,
+        conflict: 0,
+        missingExternally: 1,
+        unknownToUs: 1,
+      };
+    }
+  }
+  return state.runs;
+}
+
+function findings(state: OperatorState): components['schemas']['Finding'][] {
+  const lost = state.exchanges.find(({ openProblems }) =>
+    openProblems.includes('OPERATION_LOST'),
+  );
+  return [
+    ...(lost
+      ? [
+          {
+            type: 'MISSING_EXTERNALLY' as const,
+            operationId: lost.operationId,
+            task: { id: lost.id, number: lost.number },
+            text: 'У нас приём подтверждён, у внешней системы операции нет',
+          },
+        ]
+      : []),
+    {
+      type: 'UNKNOWN_TO_US',
+      operationId: '00000000-0000-4000-8000-000000000001',
+      task: null,
+      text: 'Операция есть только во внешней системе',
+    },
+  ];
 }
 
 const REASON_LIMIT = 1000;
@@ -33,7 +86,39 @@ export function handleOperator(
   const query = url.searchParams;
   const at = new Date().toISOString();
 
+  if (path === 'reconciliations' && method === 'POST') {
+    const runs = reconciliations(state);
+    if (runs.some(({ status }) => status === 'RUNNING')) {
+      return problem(409, 'RECONCILIATION_RUNNING', 'Сверка уже идёт');
+    }
+    const run: Run = {
+      id: runs.length + 1,
+      status: 'RUNNING',
+      startedBy: author,
+      startedAt: at,
+      compared: 0,
+      counts: {
+        updated: 0,
+        conflict: 0,
+        missingExternally: 0,
+        unknownToUs: 0,
+      },
+    };
+    runs.unshift(run);
+    return json<'startReconciliation'>(202, run);
+  }
   if (method === 'GET') {
+    if (path === 'reconciliations') {
+      return json<'listReconciliations'>(200, reconciliations(state));
+    }
+    if (path.startsWith('reconciliations/')) {
+      const run = reconciliations(state).find(
+        ({ id }) => path === `reconciliations/${id}`,
+      );
+      if (!run) return notFound();
+      const items = run.status === 'COMPLETED' ? findings(state) : [];
+      return json<'getReconciliation'>(200, { run, ...page(items, query) });
+    }
     if (path === 'problems/groups') {
       return json<'listProblemGroups'>(200, groups(state));
     }
