@@ -23,5 +23,12 @@ public record EmulatorSettings(
         if (appToken.isBlank() || externalToken.isBlank()) {
             throw new IllegalArgumentException("Ключи обмена не заданы");
         }
+        if (messageRetryDelay == null
+                || maxMessageRetryDelay == null
+                || !messageRetryDelay.isPositive()
+                || maxMessageRetryDelay.compareTo(messageRetryDelay) < 0) {
+            throw new IllegalArgumentException(
+                    "Паузы повтора сообщений: первая больше нуля, потолок не меньше первой");
+        }
     }
 }

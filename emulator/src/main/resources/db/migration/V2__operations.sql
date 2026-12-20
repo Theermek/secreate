@@ -49,3 +49,6 @@ CREATE TABLE outgoing_message (
     delivered_at timestamptz
 );
 CREATE INDEX outgoing_message_waiting ON outgoing_message (send_at) WHERE delivered_at IS NULL;
+-- Следующее сообщение операции ждёт, пока не доставлено предыдущее.
+CREATE INDEX outgoing_message_order ON outgoing_message (operation_id, id)
+    WHERE delivered_at IS NULL;

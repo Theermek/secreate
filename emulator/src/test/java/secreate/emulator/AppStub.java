@@ -13,6 +13,7 @@ import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import tools.jackson.databind.JsonNode;
 
@@ -22,7 +23,11 @@ class AppStub implements AutoCloseable {
     /** Вместо ответа разорвать соединение. */
     static final int DISCONNECT = 0;
 
+    /** Ответить 202 и заголовками, но не прислать тело. */
+    static final int STALL_BODY = -1;
+
     private final HttpServer server;
+    private final CountDownLatch closed = new CountDownLatch(1);
     private final Queue<Delivery> received = new ConcurrentLinkedQueue<>();
     private final Map<UUID, Queue<Integer>> answers = new ConcurrentHashMap<>();
     private volatile int defaultAnswer = 202;
@@ -92,7 +97,15 @@ class AppStub implements AutoCloseable {
             var planned = answers.get(delivery.operationId());
             var next = planned == null ? null : planned.poll();
             var status = next == null ? defaultAnswer : next;
-            if (status != DISCONNECT) {
+            if (status == STALL_BODY) {
+                exchange.sendResponseHeaders(202, 1);
+                exchange.getResponseBody().flush();
+                try {
+                    closed.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            } else if (status != DISCONNECT) {
                 exchange.sendResponseHeaders(status, -1);
             }
         }
@@ -100,6 +113,7 @@ class AppStub implements AutoCloseable {
 
     @Override
     public void close() {
+        closed.countDown();
         server.stop(0);
     }
 }

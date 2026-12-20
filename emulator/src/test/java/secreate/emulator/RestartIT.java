@@ -53,36 +53,31 @@ class RestartIT {
     }
 
     @Test
-    void deliversMessageAfterRestartWithoutSecondExecution() {
+    void deliversMessagesAfterRestartWithoutSecondExecution() {
         var id = UUID.randomUUID();
         try (var app = new AppStub()) {
             app.answerAlways(503);
             try (var context = start(app)) {
                 executionDelay(context, 0);
                 client(context).submit(id, UUID.randomUUID(), content("Насос"));
-                await().atMost(DEADLINE).until(() -> resultMessages(app, id) > 0);
+                client(context).awaitStatus(id, "SUCCEEDED");
+                await().atMost(DEADLINE).until(() -> !app.about(id).isEmpty());
             }
-            var refused = resultMessages(app, id);
+            // Результат ждёт, пока не принято «в работе», поэтому ещё не отправлялся.
+            assertThat(app.about(id)).extracting(AppStub.Delivery::version).containsOnly(2L);
+            var progress = app.about(id).getFirst().messageId();
             app.answerAlways(202);
 
             try (var context = start(app)) {
-                await().atMost(DEADLINE).until(() -> resultMessages(app, id) > refused);
+                await().atMost(DEADLINE)
+                        .until(() -> app.about(id).stream().anyMatch(m -> m.version() == 3));
 
-                assertThat(app.about(id).stream().filter(m -> m.version() == 3))
+                assertThat(app.about(id).stream().filter(m -> m.version() == 2))
                         .extracting(AppStub.Delivery::messageId)
-                        .containsOnly(
-                                app.about(id).stream()
-                                        .filter(m -> m.version() == 3)
-                                        .findFirst()
-                                        .orElseThrow()
-                                        .messageId());
+                        .containsOnly(progress);
                 assertThat(client(context).executionsOf(id)).isEqualTo(1);
             }
         }
-    }
-
-    private static long resultMessages(AppStub app, UUID id) {
-        return app.about(id).stream().filter(m -> m.version() == 3).count();
     }
 
     private static ConfigurableApplicationContext start(AppStub app) {

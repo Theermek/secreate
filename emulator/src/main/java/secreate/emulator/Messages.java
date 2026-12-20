@@ -1,7 +1,6 @@
 package secreate.emulator;
 
 import jakarta.annotation.PreDestroy;
-import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -9,9 +8,12 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -19,7 +21,10 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Сообщения приложению. Повторяются с тем же messageId, пока приложение не ответит 202. */
+/**
+ * Сообщения приложению. Повторяются с тем же messageId, пока приложение не ответит 202. Сообщения
+ * одной операции идут строго по очереди: обратный порядок должен появляться только режимом сбоя.
+ */
 @Component
 class Messages {
 
@@ -28,6 +33,9 @@ class Messages {
     private static final int MAX_CONCURRENT = 8;
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
     private static final Duration RESPONSE_TIMEOUT = Duration.ofSeconds(10);
+
+    /** Вся отправка вместе с телом ответа: тайм-аут запроса тело не ограничивает. */
+    private static final Duration SEND_TIMEOUT = CONNECT_TIMEOUT.plus(RESPONSE_TIMEOUT);
 
     /** Больше тайм-аутов: иначе сообщение ушло бы второй раз, пока идёт первая отправка. */
     private static final Duration LEASE = Duration.ofSeconds(15);
@@ -122,8 +130,13 @@ class Messages {
                         """
                         UPDATE outgoing_message SET send_at = :until
                         WHERE id = (
-                            SELECT id FROM outgoing_message
+                            SELECT id FROM outgoing_message AS candidate
                             WHERE delivered_at IS NULL AND send_at <= :now
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM outgoing_message AS earlier
+                                  WHERE earlier.operation_id = candidate.operation_id
+                                    AND earlier.delivered_at IS NULL
+                                    AND earlier.id < candidate.id)
                             ORDER BY send_at, id
                             LIMIT 1
                             FOR UPDATE SKIP LOCKED)
@@ -168,18 +181,22 @@ class Messages {
                         .header("Content-Type", "application/json")
                         .POST(HttpRequest.BodyPublishers.ofString(message.body()))
                         .build();
+        var response = http.sendAsync(request, HttpResponse.BodyHandlers.discarding());
         try {
-            var status = http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+            var status = response.get(SEND_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS).statusCode();
             if (status != 202) {
                 LOG.warn("Сообщение {} не принято, ответ {}", message.id(), status);
             }
             return status == 202;
-        } catch (IOException e) {
+        } catch (ExecutionException | TimeoutException e) {
             LOG.warn("Сообщение {} не доставлено: {}", message.id(), e.toString());
             return false;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return false;
+        } finally {
+            // Разрывает зависшее соединение, для завершённого запроса ничего не делает.
+            response.cancel(true);
         }
     }
 }

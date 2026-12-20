@@ -8,6 +8,7 @@ import static secreate.emulator.EmulatorClient.content;
 import static secreate.emulator.EmulatorClient.json;
 
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -298,11 +299,8 @@ class OperationsIT {
 
         awaitDelivered(id);
 
-        // Отправляются одновременно, порядок прихода не обещан.
         var messages = APP.about(id);
-        assertThat(messages)
-                .extracting(AppStub.Delivery::version)
-                .containsExactlyInAnyOrder(2L, 3L);
+        assertThat(messages).extracting(AppStub.Delivery::version).containsExactly(2L, 3L);
         for (var message : messages) {
             EmulatorClient.CONTRACT.assertRequest(
                     "receiveMessage", message.contentType(), message.body());
@@ -333,6 +331,38 @@ class OperationsIT {
         assertThat(messages)
                 .extracting(AppStub.Delivery::body)
                 .containsOnly(messages.getFirst().body());
+    }
+
+    @Test
+    void holdsResultUntilProgressIsAccepted() {
+        var id = UUID.randomUUID();
+        APP.answer(id, 503, 503, 503);
+
+        emulator.submit(id, UUID.randomUUID(), content("Насос"));
+
+        awaitDelivered(id);
+        assertThat(APP.about(id))
+                .extracting(AppStub.Delivery::version)
+                .containsExactly(2L, 2L, 2L, 2L, 3L);
+    }
+
+    @Test
+    void givesUpOnResponseWhoseBodyNeverComes() {
+        executionDelay(3_600_000);
+        var id = UUID.randomUUID();
+        APP.answer(id, AppStub.STALL_BODY);
+
+        emulator.submit(id, UUID.randomUUID(), content("Насос"));
+
+        await().atMost(Duration.ofSeconds(30)).until(() -> APP.about(id).size() == 2);
+        awaitDelivered(id);
+        // Первая отправка завершилась неудачей, а не осталась висеть до конца захвата.
+        assertThat(
+                        jdbc.sql("SELECT failures FROM outgoing_message WHERE operation_id = :id")
+                                .param("id", id)
+                                .query(Integer.class)
+                                .single())
+                .isEqualTo(1);
     }
 
     // Список для сверки
