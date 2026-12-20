@@ -90,9 +90,10 @@ class Emulator:
         call(self.opener, "PATCH", self.base + "/control/settings", modes)
         step("Эмулятор: " + ", ".join("{}={}".format(k, v) for k, v in modes.items()))
 
-    def executions(self, operation_id):
-        path = "/control/executions?operationId=" + operation_id
-        return call(self.opener, "GET", self.base + path)["total"]
+    def executions(self, operation_id=None):
+        """Число исполнений: по операции или всего в журнале."""
+        query = "?operationId=" + operation_id if operation_id else ""
+        return call(self.opener, "GET", self.base + "/control/executions" + query)["total"]
 
 
 def compose(*arguments):

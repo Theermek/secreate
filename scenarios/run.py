@@ -11,6 +11,7 @@ from stand import Emulator, User, expect, kill_app, start_app, step, wait
 def lose_three_responses(deduplication):
     """Задание, ответы на три отправки которого потеряны. Возвращает карточку и эмулятор."""
     emulator = Emulator()
+    before = emulator.executions()
     # Без этого сообщение о результате подтвердило бы доставку и прекратило повторы.
     emulator.set(dropMessages=True, loseResponses=3, deduplication=deduplication)
     initiator = User("initiator1")
@@ -21,17 +22,22 @@ def lose_three_responses(deduplication):
     card = User("operator1").get("/api/operator/exchanges/" + task["id"])
     expect([a["outcome"] for a in reversed(card["attempts"])],
            ["UNKNOWN", "UNKNOWN", "UNKNOWN", "CONFIRMED"], "исходы попыток отправки")
-    return card, emulator
+    return card, emulator, before
+
+
+def check_executions(deduplication, times):
+    card, emulator, before = lose_three_responses(deduplication)
+    expect(emulator.executions(card["operationId"]), times, "исполнений этой операции")
+    # Повтор под новым номером операции по старому номеру не виден, а в общем числе виден.
+    expect(emulator.executions() - before, times, "новых записей во всём журнале эмулятора")
 
 
 def s03():
-    card, emulator = lose_three_responses(deduplication=True)
-    expect(emulator.executions(card["operationId"]), 1, "исполнений по журналу эмулятора")
+    check_executions(deduplication=True, times=1)
 
 
 def s04():
-    card, emulator = lose_three_responses(deduplication=False)
-    expect(emulator.executions(card["operationId"]), 4, "исполнений по журналу эмулятора")
+    check_executions(deduplication=False, times=4)
 
 
 def s13():
@@ -42,18 +48,22 @@ def s13():
     def card(task):
         return operator.get("/api/operator/exchanges/" + task["id"])
 
-    emulator.set(executionDelayMs=8000)
+    before = emulator.executions()
+    # Защита от дублей выключена: с ней эмулятор скрыл бы лишнюю отправку принятой операции,
+    # и проверка исполнений не могла бы упасть. Задержка велика, чтобы и на медленной машине
+    # до остановки приложения ничего не исполнилось.
+    emulator.set(executionDelayMs=20000, deduplication=False)
     accepted = [initiator.create_task("Перезапуск, принято {}".format(i)) for i in range(10)]
     wait("первые десять приняты", lambda: all(card(t)["delivery"] == "CONFIRMED" for t in accepted))
     emulator.set(availability="HANGING")
     sending = [initiator.create_task("Перезапуск, отправляется {}".format(i)) for i in range(10)]
     tasks = accepted + sending
-    wait("идёт отправка без ответа",
-         lambda: any(a.get("finishedAt") is None for t in sending for a in card(t)["attempts"]))
-
     cards = [card(t) for t in tasks]
     expect(sum(c["result"] is None for c in cards), 20, "заданий без результата перед остановкой")
     expect(sum(c["delivery"] == "QUEUED" for c in cards), 10, "из них ещё не доставлены")
+    # Последнее перед остановкой, чтобы попытка не успела закончиться.
+    wait("идёт отправка без ответа",
+         lambda: any(a.get("finishedAt") is None for t in sending for a in card(t)["attempts"]))
     kill_app()
     emulator.set(availability="AVAILABLE")
     start_app()
@@ -70,6 +80,7 @@ def s13():
     step("✓ все 20 заданий «Выполнено»")
     counts = [emulator.executions(card(t)["operationId"]) for t in tasks]
     expect(counts, [1] * 20, "исполнений по каждому заданию")
+    expect(emulator.executions() - before, 20, "новых записей во всём журнале эмулятора")
 
 
 SCENARIOS = {
@@ -100,7 +111,11 @@ def main(arguments):
             print("{} не пройден: {}".format(name, error), file=sys.stderr)
             return 1
         finally:
-            Emulator().reset()
+            try:
+                Emulator().reset()
+            except Exception as error:
+                # Не должно заслонить причину провала самого сценария.
+                print("Эмулятор не сброшен: {}".format(error), file=sys.stderr)
     print("Сценарии пройдены: {}".format(", ".join(names or SCENARIOS)))
     return 0
 
