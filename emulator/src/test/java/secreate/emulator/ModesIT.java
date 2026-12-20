@@ -305,9 +305,8 @@ class ModesIT {
 
         submit(id);
 
-        // Испорченное сообщение обрезано и номера операции целиком не содержит.
         await().atMost(DEADLINE)
-                .until(() -> about(id).size() == 1 && RECEIVED.stream().anyMatch(this::broken));
+                .until(() -> about(id).size() == 1 && RECEIVED.stream().anyMatch(ModesIT::broken));
         CONTRACT.assertRequest("receiveMessage", "application/json", about(id).getFirst());
     }
 
@@ -409,14 +408,14 @@ class ModesIT {
 
     /** Только об операции этого теста: сообщения прошлых могут ещё лететь. */
     private static List<String> about(UUID id) {
-        return RECEIVED.stream().filter(m -> m.contains(id.toString())).toList();
+        return RECEIVED.stream().filter(m -> m.contains(id.toString()) && !broken(m)).toList();
     }
 
     private static List<Long> versions(UUID id) {
         return about(id).stream().map(m -> JSON.readTree(m).path("version").longValue()).toList();
     }
 
-    private boolean broken(String message) {
+    private static boolean broken(String message) {
         try {
             JSON.readTree(message);
             return false;

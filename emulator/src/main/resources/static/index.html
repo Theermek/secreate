@@ -117,8 +117,17 @@
     }
   }
 
-  function poll() {
-    refresh().catch((error) => { $('error').textContent = error.message; });
+  // Свою ошибку опрос убирает сам, когда связь восстановилась.
+  let pollError = '';
+  async function poll() {
+    try {
+      await refresh();
+      if (pollError && $('error').textContent === pollError) $('error').textContent = '';
+      pollError = '';
+    } catch (error) {
+      pollError = error.message;
+      $('error').textContent = pollError;
+    }
   }
 
   $('form').onsubmit = (event) => {
