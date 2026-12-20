@@ -17,34 +17,58 @@ class Operations {
 
     private final JdbcClient jdbc;
     private final TransactionTemplate transaction;
+    private final Modes modes;
+    private final Executor executor;
 
-    Operations(JdbcClient jdbc, TransactionTemplate transaction) {
+    Operations(JdbcClient jdbc, TransactionTemplate transaction, Modes modes, Executor executor) {
         this.jdbc = jdbc;
         this.transaction = transaction;
+        this.modes = modes;
+        this.executor = executor;
+    }
+
+    /** Что сделать с ответом на отправку. */
+    enum Answer {
+        NORMAL,
+        LOST,
+        GARBLED
     }
 
     /**
      * @param accepted операция принята этой отправкой, а не известна раньше
      */
-    record Submission(boolean accepted, OperationState state) {}
+    record Submission(boolean accepted, OperationState state, Answer answer) {}
 
     /**
      * @param next с какого места читать следующую страницу, null — эта последняя
      */
     record Page(List<OperationState> items, Long next) {}
 
-    /** Известная операция отвечает раньше проверки правил: они могли измениться после приёма. */
+    /**
+     * Приём идёт под блокировкой режимов, поэтому по очереди: одновременные дубли не расходятся, а
+     * операция с меньшим номером не появится позже и чтение списка по страницам её не пропустит.
+     */
     Submission submit(UUID operationId, UUID attemptId, OperationContent content) {
-        var known = findSame(operationId, content);
-        if (known.isPresent()) {
-            return new Submission(false, known.get());
-        }
-        content.checkRules();
-        return accept(operationId, attemptId, content)
-                .map(state -> new Submission(true, state))
-                // Одновременная отправка той же операции успела раньше.
-                .orElseGet(
-                        () -> new Submission(false, findSame(operationId, content).orElseThrow()));
+        return transaction.execute(_ -> {
+            var settings = modes.lock();
+            var known = findSame(operationId, content);
+            if (known.isEmpty()) {
+                // Известная операция отвечает раньше проверки правил: они могли измениться.
+                content.checkRules();
+                accept(operationId, attemptId, content, settings.executionDelayMs());
+            } else if (!settings.deduplication()) {
+                executor.executeAgain(operationId, attemptId);
+            }
+            var answer = Answer.NORMAL;
+            if (modes.take(Modes.Counter.LOSE_RESPONSES)) {
+                // Ответ теряется после исполнения, поэтому задержка здесь не действует.
+                executor.completeNow(operationId);
+                answer = Answer.LOST;
+            } else if (modes.take(Modes.Counter.GARBLE_RESPONSES)) {
+                answer = Answer.GARBLED;
+            }
+            return new Submission(known.isEmpty(), find(operationId).orElseThrow(), answer);
+        });
     }
 
     Optional<OperationState> find(UUID operationId) {
@@ -72,6 +96,15 @@ class Operations {
                 rows.size() > limit ? items.getLast().position() : null);
     }
 
+    /** Стирает память об операциях вместе с несделанным по ним. Журнал исполнений остаётся. */
+    void forget() {
+        transaction.executeWithoutResult(_ -> {
+            modes.lock();
+            jdbc.sql("DELETE FROM operation").update();
+            jdbc.sql("DELETE FROM outgoing_message WHERE delivered_at IS NULL").update();
+        });
+    }
+
     private Optional<OperationState> findSame(UUID operationId, OperationContent content) {
         var known =
                 jdbc.sql(
@@ -89,40 +122,24 @@ class Operations {
         return known.isPresent() ? find(operationId) : Optional.empty();
     }
 
-    private Optional<OperationState> accept(
-            UUID operationId, UUID attemptId, OperationContent content) {
-        return transaction.execute(_ -> {
-            // Блокировка строки упорядочивает приём: без неё операция с меньшим номером
-            // могла бы появиться позже, и чтение списка по страницам её пропустило бы.
-            var delay =
-                    Duration.ofMillis(
-                            jdbc.sql("SELECT execution_delay_ms FROM settings FOR UPDATE")
-                                    .query(Long.class)
-                                    .single());
-            var now = OperationState.now();
-            return jdbc.sql(
-                            """
-                            INSERT INTO operation (operation_id, kind, subject, description,
-                                due_date, status, version, occurred_at, first_attempt_id,
-                                execute_at)
-                            VALUES (:operationId, :kind, :subject, :description,
-                                CAST(:dueDate AS date), 'ACCEPTED', 1, :now, :attemptId,
-                                :executeAt)
-                            ON CONFLICT (operation_id) DO NOTHING
-                            RETURNING\s\
-                            """
-                                    + STATE)
-                    .param("operationId", operationId)
-                    .param("kind", content.kind())
-                    .param("subject", content.subject())
-                    .param("description", content.description())
-                    .param("dueDate", content.dueDate())
-                    .param("now", now)
-                    .param("attemptId", attemptId)
-                    .param("executeAt", now.plus(delay))
-                    .query(OperationState.class)
-                    .optional();
-        });
+    private void accept(UUID operationId, UUID attemptId, OperationContent content, long delayMs) {
+        var now = OperationState.now();
+        jdbc.sql(
+                        """
+                        INSERT INTO operation (operation_id, kind, subject, description,
+                            due_date, status, version, occurred_at, first_attempt_id, execute_at)
+                        VALUES (:operationId, :kind, :subject, :description,
+                            CAST(:dueDate AS date), 'ACCEPTED', 1, :now, :attemptId, :executeAt)
+                        """)
+                .param("operationId", operationId)
+                .param("kind", content.kind())
+                .param("subject", content.subject())
+                .param("description", content.description())
+                .param("dueDate", content.dueDate())
+                .param("now", now)
+                .param("attemptId", attemptId)
+                .param("executeAt", now.plus(Duration.ofMillis(delayMs)))
+                .update();
     }
 
     private record Row(

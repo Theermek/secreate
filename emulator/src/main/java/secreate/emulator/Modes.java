@@ -1,0 +1,155 @@
+package secreate.emulator;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Включённые режимы сбоев, одна строка в базе. Порядок блокировок один: сначала эта строка, затем
+ * операция.
+ */
+@Component
+class Modes {
+
+    enum Availability {
+        AVAILABLE,
+        UNAVAILABLE,
+        HANGING
+    }
+
+    /** Счётчики «следующие N»: режим выключается сам. */
+    enum Counter {
+        LOSE_RESPONSES,
+        GARBLE_RESPONSES,
+        FAIL_EXECUTIONS,
+        CONTRADICT_RESULTS,
+        GARBLE_MESSAGES
+    }
+
+    record Settings(
+            Availability availability,
+            boolean denyAccess,
+            int loseResponses,
+            int garbleResponses,
+            long executionDelayMs,
+            long messageDelayMs,
+            boolean dropMessages,
+            int messageCopies,
+            boolean reverseMessages,
+            int failExecutions,
+            int contradictResults,
+            int garbleMessages,
+            boolean deduplication) {}
+
+    /** Поле контракта и столбец. */
+    private static final Map<String, String> COLUMNS = columns();
+
+    private final JdbcClient jdbc;
+    private final JsonMapper json;
+
+    Modes(JdbcClient jdbc, JsonMapper json) {
+        this.jdbc = jdbc;
+        this.json = json;
+    }
+
+    Settings read() {
+        return jdbc.sql("SELECT * FROM settings").query(Settings.class).single();
+    }
+
+    /** Блокирует режимы до конца транзакции: приём и исполнение идут по очереди. */
+    Settings lock() {
+        return jdbc.sql("SELECT * FROM settings FOR UPDATE").query(Settings.class).single();
+    }
+
+    /** Срабатывает ли режим со счётчиком; если да, счётчик уменьшается. */
+    boolean take(Counter counter) {
+        var column = counter.name().toLowerCase(java.util.Locale.ROOT);
+        return jdbc.sql("UPDATE settings SET %1$s = %1$s - 1 WHERE %1$s > 0".formatted(column))
+                        .update()
+                > 0;
+    }
+
+    /** Меняет только переданные поля. */
+    Settings change(byte[] body) {
+        JsonNode patch;
+        try {
+            patch = json.readTree(body);
+        } catch (JacksonException e) {
+            throw ProblemException.malformed("Тело не разобрать как JSON");
+        }
+        if (patch == null || !patch.isObject()) {
+            throw ProblemException.malformed("Тело должно быть объектом JSON");
+        }
+        var assignments = new ArrayList<String>();
+        var values = new LinkedHashMap<String, Object>();
+        for (var entry : patch.properties()) {
+            var column = COLUMNS.get(entry.getKey());
+            if (column == null) {
+                throw ProblemException.malformed("Неизвестный режим " + entry.getKey());
+            }
+            assignments.add(column + " = :" + column);
+            values.put(column, value(entry.getKey(), entry.getValue()));
+        }
+        if (!assignments.isEmpty()) {
+            jdbc.sql("UPDATE settings SET " + String.join(", ", assignments))
+                    .params(values)
+                    .update();
+        }
+        return read();
+    }
+
+    Settings reset() {
+        var assignments = COLUMNS.values().stream().map(c -> c + " = DEFAULT").toList();
+        jdbc.sql("UPDATE settings SET " + String.join(", ", assignments)).update();
+        return read();
+    }
+
+    private static Object value(String field, JsonNode node) {
+        return switch (field) {
+            case "availability" -> availability(node);
+            case "denyAccess", "dropMessages", "reverseMessages", "deduplication" -> {
+                if (!node.isBoolean()) {
+                    throw ProblemException.malformed(
+                            "Поле " + field + " должно быть true или false");
+                }
+                yield node.booleanValue();
+            }
+            default -> {
+                var min = field.equals("messageCopies") ? 1 : 0;
+                var max = field.equals("messageCopies") ? 10 : Integer.MAX_VALUE;
+                if (!node.isIntegralNumber()
+                        || !node.canConvertToInt()
+                        || node.intValue() < min
+                        || node.intValue() > max) {
+                    throw ProblemException.malformed(
+                            "Поле %s должно быть целым от %d до %d".formatted(field, min, max));
+                }
+                yield node.intValue();
+            }
+        };
+    }
+
+    private static String availability(JsonNode node) {
+        var names = List.of(Availability.values()).stream().map(Enum::name).toList();
+        if (!node.isString() || !names.contains(node.stringValue())) {
+            throw ProblemException.malformed("Поле availability должно быть одним из " + names);
+        }
+        return node.stringValue();
+    }
+
+    private static Map<String, String> columns() {
+        var columns = new LinkedHashMap<String, String>();
+        for (var component : Settings.class.getRecordComponents()) {
+            var field = component.getName();
+            columns.put(
+                    field, field.replaceAll("([A-Z])", "_$1").toLowerCase(java.util.Locale.ROOT));
+        }
+        return columns;
+    }
+}

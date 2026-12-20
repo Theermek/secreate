@@ -17,8 +17,10 @@ class AccessFilter extends OncePerRequestFilter {
 
     private final byte[] expected;
     private final JsonMapper json;
+    private final Modes modes;
 
-    AccessFilter(String appToken, JsonMapper json) {
+    AccessFilter(String appToken, JsonMapper json, Modes modes) {
+        this.modes = modes;
         this.expected = ("Bearer " + appToken).getBytes(StandardCharsets.UTF_8);
         this.json = json;
     }
@@ -30,7 +32,8 @@ class AccessFilter extends OncePerRequestFilter {
         var header = request.getHeader(HttpHeaders.AUTHORIZATION);
         // Время сравнения не зависит от того, сколько символов совпало.
         if (header != null
-                && MessageDigest.isEqual(expected, header.getBytes(StandardCharsets.UTF_8))) {
+                && MessageDigest.isEqual(expected, header.getBytes(StandardCharsets.UTF_8))
+                && !modes.read().denyAccess()) {
             chain.doFilter(request, response);
             return;
         }

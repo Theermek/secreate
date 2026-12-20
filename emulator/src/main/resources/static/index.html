@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Эмулятор внешней системы</title>
+<style>
+  body { font: 15px/1.4 system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; }
+  fieldset { margin: 0 0 1rem; }
+  label { display: flex; justify-content: space-between; gap: 1rem; padding: .15rem 0; }
+  input[type=number], select { width: 10rem; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  td, th { border-bottom: 1px solid #ccc; padding: .2rem .4rem; text-align: left; }
+  #active { padding: .6rem; border: 2px solid #999; }
+  #active.failing { border-color: #b00; color: #b00; font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Эмулятор внешней системы</h1>
+<p id="active">Загрузка…</p>
+<p id="error" role="alert"></p>
+<form id="form">
+  <fieldset id="fields"><legend>Режимы</legend></fieldset>
+  <button type="submit">Применить изменённое</button>
+  <button type="button" id="reset">Обычная работа</button>
+  <button type="button" id="forget">Забыть операции</button>
+</form>
+<h2>Исполнения: <span id="total">0</span></h2>
+<table>
+  <thead><tr><th>Операция</th><th>Попытка</th><th>Исход</th><th>Когда</th></tr></thead>
+  <tbody id="journal"></tbody>
+</table>
+<script>
+  const MODES = [
+    ['availability', 'Доступность', ['AVAILABLE', 'UNAVAILABLE', 'HANGING']],
+    ['denyAccess', 'Отказ в доступе', 'flag'],
+    ['loseResponses', 'Потерять ответ, следующие N', 'number'],
+    ['garbleResponses', 'Неразборчивый ответ, следующие N', 'number'],
+    ['executionDelayMs', 'Задержка исполнения, мс', 'number'],
+    ['messageDelayMs', 'Задержка сообщения, мс', 'number'],
+    ['dropMessages', 'Не отправлять сообщения', 'flag'],
+    ['messageCopies', 'Копий каждого сообщения', 'number'],
+    ['reverseMessages', '«В работе» после результата', 'flag'],
+    ['failExecutions', 'Неудача, следующие N', 'number'],
+    ['contradictResults', 'Противоречивый результат, следующие N', 'number'],
+    ['garbleMessages', 'Испортить сообщения, следующие N', 'number'],
+    ['deduplication', 'Защита от дублей', 'flag'],
+  ];
+  const NORMAL = { availability: 'AVAILABLE', executionDelayMs: 1000, messageCopies: 1, deduplication: true };
+  const $ = (id) => document.getElementById(id);
+  // Что пришло с сервера: отправляются только поля, изменённые после этого.
+  let current = {};
+
+  for (const [name, title, type] of MODES) {
+    const label = document.createElement('label');
+    const input = document.createElement(Array.isArray(type) ? 'select' : 'input');
+    input.id = name;
+    if (Array.isArray(type)) type.forEach((value) => input.add(new Option(value)));
+    else input.type = type === 'flag' ? 'checkbox' : 'number';
+    if (type === 'number') input.min = name === 'messageCopies' ? 1 : 0;
+    label.append(title, input);
+    $('fields').append(label);
+  }
+
+  function value(name, type) {
+    const input = $(name);
+    if (type === 'flag') return input.checked;
+    return type === 'number' ? Number(input.value) : input.value;
+  }
+
+  function show(settings) {
+    const on = [];
+    for (const [name, title, type] of MODES) {
+      // Поле, которое пользователь правит, обновление не трогает.
+      const input = $(name);
+      if (!(name in current) || value(name, type) === current[name]) {
+        if (type === 'flag') input.checked = settings[name];
+        else input.value = settings[name];
+      }
+      const normal = name in NORMAL ? NORMAL[name] : type === 'flag' ? false : 0;
+      if (settings[name] !== normal) on.push(`${title}: ${settings[name]}`);
+    }
+    current = settings;
+    $('active').textContent = on.length ? `Включено — ${on.join('; ')}` : 'Обычная работа';
+    $('active').className = on.length ? 'failing' : '';
+  }
+
+  async function call(path, options) {
+    const response = await fetch(path, options);
+    const body = response.status === 204 ? null : await response.json();
+    if (!response.ok) throw new Error(body.detail);
+    return body;
+  }
+
+  async function refresh() {
+    show(await call('control/settings'));
+    const journal = await call('control/executions');
+    $('total').textContent = journal.total;
+    $('journal').replaceChildren(...journal.items.map((execution) => {
+      const row = document.createElement('tr');
+      for (const key of ['operationId', 'attemptId', 'outcome', 'executedAt']) {
+        row.insertCell().textContent = execution[key];
+      }
+      return row;
+    }));
+  }
+
+  async function act(action) {
+    try {
+      await action();
+      await refresh();
+      $('error').textContent = '';
+    } catch (error) {
+      $('error').textContent = error.message;
+    }
+  }
+
+  $('form').onsubmit = (event) => {
+    event.preventDefault();
+    const patch = {};
+    for (const [name, , type] of MODES) {
+      if (value(name, type) !== current[name]) patch[name] = value(name, type);
+    }
+    act(async () => {
+      await call('control/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      current = {};
+    });
+  };
+  $('reset').onclick = () => act(async () => {
+    await call('control/reset', { method: 'POST' });
+    current = {};
+  });
+  $('forget').onclick = () => act(() => call('control/forget-operations', { method: 'POST' }));
+
+  act(async () => {});
+  setInterval(() => act(async () => {}), 3000);
+</script>
+</body>
+</html>
