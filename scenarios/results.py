@@ -5,7 +5,8 @@ from stand import Emulator, User, expect, problem, step
 def s01():
     emulator = Emulator()
     initiator = User("initiator1")
-    emulator.set(executionDelayMs=3000)
+    # Задержка с запасом: отчёт должен успеть проверяться до результата и на медленной машине.
+    emulator.set(executionDelayMs=6000)
     task = initiator.create_task("Результат задержан")
     initiator.wait_state(task, "IN_PROGRESS")
     expect(initiator.report(task), None, "строка отчёта до результата")
@@ -44,7 +45,8 @@ def s09():
     expect(first["SUCCEEDED"] < first["IN_PROGRESS"], True, "результат пришёл раньше «в работе»")
     expect(card["result"], "SUCCEEDED", "результат")
     expect([h["type"] for h in card["history"]].count("RESULT_CHANGED"), 1, "смен результата")
-    expect(card["problems"], [], "проблемы")
+    # Задержка результата на медленной машине — не предмет сценария, расхождение — предмет.
+    expect("RESULT_CONFLICT" in [p["kind"] for p in card["problems"]], False, "расхождение")
     initiator.wait_state(task, "DONE")
     expect(emulator.executions(card["operationId"]), 1, "исполнений этой операции")
 

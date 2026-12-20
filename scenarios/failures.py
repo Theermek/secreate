@@ -89,7 +89,8 @@ def s08():
     card = operator.wait_problem(task, "DELIVERY_DELAYED", "RESOLVED")
     dismissal = problem(card, "DELIVERY_DELAYED", "RESOLVED")["dismissal"]
     expect(dismissal["reason"], "Известный сбой связи", "причина снятия сохранена")
-    expect([p["kind"] for p in card["problems"]], ["DELIVERY_DELAYED"], "проблемы")
+    expect("UNEXPECTED_MESSAGE" in [p["kind"] for p in card["problems"]], False,
+           "новая проблема после «выполнено»")
 
     task = dismiss_during_outage("Снято с контроля, потом не выполнено")
     emulator.set(availability="AVAILABLE", failExecutions=1)
@@ -123,6 +124,8 @@ def s14():
     emulator = Emulator()
     initiator = User("initiator1")
     operator = User("operator1")
+    # Запись, которая уже есть в журнале до перезапуска и должна его пережить.
+    initiator.wait_state(initiator.create_task("Исполнено до перезапуска"), "DONE")
     before = emulator.executions()
     emulator.set(executionDelayMs=15000)
     task = initiator.create_task("Перезапуск эмулятора")

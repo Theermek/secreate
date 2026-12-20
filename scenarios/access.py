@@ -72,4 +72,6 @@ def s17():
     listed = {t["id"] for t in other.every("/api/tasks")}
     expect((own["id"] in listed, task["id"] in listed), (True, False), "свой список")
     expect((other.report(own) is not None, other.report(task)), (True, None), "свой отчёт")
+    authors = {i["author"] for i in other.every("/api/report?from=2000-01-01&to=2100-01-01")}
+    expect(len(authors), 1, "авторов в отчёте инициатора")
     expect(operator.report(task) is not None, True, "оператор видит в отчёте все задания")
