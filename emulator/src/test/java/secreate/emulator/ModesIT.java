@@ -248,12 +248,13 @@ class ModesIT {
     @Test
     void holdsMessagesQueuedBeforeSendingWasOff() {
         var id = UUID.randomUUID();
-        set("{\"messageDelayMs\": 1000}");
+        set("{\"messageDelayMs\": 3000}");
         submit(id);
         emulator.awaitStatus(id, "SUCCEEDED");
 
         set("{\"dropMessages\": true}");
-        staysSilentAbout(id);
+        // Молчим дольше задержки: иначе сообщениям просто не подошло бы время.
+        await().during(Duration.ofSeconds(4)).atMost(DEADLINE).until(() -> about(id).isEmpty());
 
         set("{\"dropMessages\": false}");
         await().atMost(DEADLINE).until(() -> about(id).size() == 2);
@@ -288,6 +289,26 @@ class ModesIT {
                     });
 
             assertThat(list.get().statusCode()).isEqualTo(200);
+        }
+    }
+
+    /** Вторая половина того же: приём берёт блокировку, которую ждёт список. */
+    @Test
+    void acceptanceWaitsForListing() throws Exception {
+        var id = UUID.randomUUID();
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var submission =
+                    transaction.execute(_ -> {
+                        jdbc.sql("SELECT pg_advisory_xact_lock(:key)")
+                                .param("key", Operations.LISTING_LOCK)
+                                .query((_, _) -> true)
+                                .single();
+                        var started = threads.submit(() -> submit(id));
+                        await().during(Duration.ofSeconds(1)).until(() -> !started.isDone());
+                        return started;
+                    });
+
+            assertThat(submission.get().statusCode()).isEqualTo(202);
         }
     }
 

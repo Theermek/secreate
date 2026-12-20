@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -75,19 +77,38 @@ class Modes {
      * обычной работе блокировки нет и разные операции друг друга не ждут.
      */
     void lockIfArmed() {
-        jdbc.sql(
-                        """
-                        SELECT id FROM settings
-                        WHERE greatest(lose_responses, garble_responses, fail_executions,
-                            contradict_results, garble_messages) > 0
-                        FOR UPDATE
-                        """)
-                .query(Boolean.class)
-                .optional();
+        var armed =
+                jdbc.sql(
+                                """
+                                SELECT id FROM settings
+                                WHERE greatest(lose_responses, garble_responses, fail_executions,
+                                    contradict_results, garble_messages) > 0
+                                FOR UPDATE
+                                """)
+                        .query(Boolean.class)
+                        .optional()
+                        .isPresent();
+        if (armed && !TransactionSynchronizationManager.hasResource(this)) {
+            TransactionSynchronizationManager.bindResource(this, true);
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCompletion(int status) {
+                            TransactionSynchronizationManager.unbindResource(Modes.this);
+                        }
+                    });
+        }
     }
 
-    /** Срабатывает ли режим со счётчиком; если да, счётчик уменьшается. */
+    /**
+     * Срабатывает ли режим со счётчиком; если да, счётчик уменьшается. Без заранее взятой
+     * блокировки не срабатывает: режим, взведённый посреди транзакции, достанется следующей. Иначе
+     * строка режимов блокировалась бы после операции и возможна была бы взаимная блокировка.
+     */
     boolean take(Counter counter) {
+        if (!TransactionSynchronizationManager.hasResource(this)) {
+            return false;
+        }
         var column = counter.name().toLowerCase(java.util.Locale.ROOT);
         return jdbc.sql("UPDATE settings SET %1$s = %1$s - 1 WHERE %1$s > 0".formatted(column))
                         .update()
