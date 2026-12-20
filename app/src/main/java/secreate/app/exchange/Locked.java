@@ -48,11 +48,6 @@ record Locked(
         return query.query(Locked.class).optional();
     }
 
-    /** Операция во внешней системе была: повторно её не отправляют. */
-    boolean wasConfirmed() {
-        return delivery == Delivery.CONFIRMED || delivery == Delivery.LOST;
-    }
-
     boolean waitsForResult() {
         return delivery == Delivery.CONFIRMED && result == null;
     }

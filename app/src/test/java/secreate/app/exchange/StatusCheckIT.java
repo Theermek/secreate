@@ -3,6 +3,8 @@ package secreate.app.exchange;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
+import java.time.ZoneOffset;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -103,16 +105,58 @@ class StatusCheckIT extends ExchangeTest {
         assertThat(openProblems(task)).isEmpty();
     }
 
+    /** Результат пришёл, пока шёл запрос: ответ отстал, но сведениям не противоречит. */
+    @Test
+    void answerOvertakenByMessageIsNotADifference() {
+        for (var late : List.of(Answer.unknownOperation(), Answer.state(2, "IN_PROGRESS"))) {
+            var task = accepted(late);
+            clock.advance(CHECK);
+            var claim = calls.claimCheck().orElseThrow();
+            assertThat(claim.taskId()).isEqualTo(task);
+            clock.advance(Duration.ofSeconds(1));
+            receive(task, 3, "SUCCEEDED");
+            clock.advance(Duration.ofSeconds(1));
+
+            worker.execute(claim);
+
+            assertThat(exchange(task).path("differences")).isEmpty();
+            assertThat(openProblems(task)).isEmpty();
+            expectState(task, "DONE");
+        }
+    }
+
+    /** Причина задержки — последняя неудача, даже если это был запрос статуса. */
+    @Test
+    void delayTakesTheCauseOfTheFailedCheck() {
+        var task = newTask();
+        var denied = Answer.problem(401, "UNAUTHORIZED", "Неверный ключ");
+        answer(task, Answer.raw(200, "<html>"), denied, denied);
+        work();
+        workAfter(Duration.ofMinutes(2));
+        assertThat(checks(task)).isEqualTo(1);
+        // Следующий запрос ещё не наступил бы, но сигнал уже пора подать.
+        jdbc.sql("UPDATE exchange SET next_check_at = NULL WHERE task_id = ?").param(task).update();
+
+        workAfter(Duration.ofMinutes(13));
+
+        assertThat(exchange(task).path("problems").get(0).path("cause").asString())
+                .isEqualTo("ACCESS_DENIED");
+    }
+
     @Test
     void notFoundAfterResultIsOnlyADifference() {
         var task = accepted(Answer.unknownOperation());
-        clock.advance(CHECK);
-        var claim = calls.claimCheck().orElseThrow();
         receive(task, 3, "SUCCEEDED");
         clock.advance(Duration.ofSeconds(1));
+        // После результата статус запрашивает только оператор, его действие появится в Я3.
+        jdbc.sql("UPDATE exchange SET next_check_at = :now WHERE task_id = :task")
+                .param("now", clock.instant().atOffset(ZoneOffset.UTC))
+                .param("task", task)
+                .update();
 
-        worker.execute(claim);
+        work();
 
+        assertThat(checks(task)).isEqualTo(1);
         assertThat(openProblems(task)).isEmpty();
         expectState(task, "DONE");
         assertThat(exchange(task).path("differences")).hasSize(1);

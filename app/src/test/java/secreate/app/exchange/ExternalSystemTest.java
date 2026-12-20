@@ -3,6 +3,7 @@ package secreate.app.exchange;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -29,7 +30,7 @@ class ExternalSystemTest {
     @Test
     void requestsFollowTheContract() {
         var attempt = UUID.randomUUID();
-        var content = new OperationContent("REPAIR", "Кран", "Течёт", null);
+        var content = new OperationContent("REPAIR", "Кран", "Течёт", LocalDate.of(2026, 12, 31));
 
         assertThat(external.submit(operation, attempt, content)).isInstanceOf(Response.class);
         assertThat(external.ask(operation)).isInstanceOf(Response.class);
@@ -37,6 +38,12 @@ class ExternalSystemTest {
         var submission = stub.calls("PUT", operation).getFirst();
         OpenApiContract.external()
                 .assertRequest("submitOperation", submission.contentType(), submission.body());
+        assertThat(submission.body()).contains("\"2026-12-31\"");
+        var withoutDate = new OperationContent("REPAIR", "Кран", "Течёт", null);
+        external.submit(operation, UUID.randomUUID(), withoutDate);
+        var second = stub.calls("PUT", operation).getLast();
+        OpenApiContract.external()
+                .assertRequest("submitOperation", second.contentType(), second.body());
         assertThat(submission.attemptId()).isEqualTo(attempt.toString());
         assertThat(submission.authorization()).isEqualTo("Bearer app-key");
         assertThat(stub.calls("GET", operation).getFirst().authorization())

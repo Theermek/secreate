@@ -169,10 +169,14 @@ abstract class ExchangeTest extends ApiTest {
     }
 
     HttpResponse<String> post(byte[] body, String authorization) {
+        return post(body, authorization, "application/json");
+    }
+
+    HttpResponse<String> post(byte[] body, String authorization, String contentType) {
         var request =
                 HttpRequest.newBuilder(
                                 URI.create("http://localhost:" + port + "/exchange/v1/messages"))
-                        .header("Content-Type", "application/json")
+                        .header("Content-Type", contentType)
                         .POST(BodyPublishers.ofByteArray(body));
         if (authorization != null) {
             request.header("Authorization", authorization);

@@ -53,7 +53,12 @@ class Calls {
      * @param before что было известно до вызова: пока он шёл, могло прийти сообщение
      * @param attemptId null, если это запрос статуса
      */
-    record Claim(Locked before, UUID token, UUID attemptId, OperationContent content) {
+    record Claim(
+            Locked before,
+            UUID token,
+            OffsetDateTime at,
+            UUID attemptId,
+            OperationContent content) {
 
         UUID taskId() {
             return before.taskId();
@@ -104,7 +109,7 @@ class Calls {
                     .param("task", task)
                     .update();
             var attempt = submission ? startAttempt(task, now) : null;
-            return new Claim(exchange, token, attempt, content(task));
+            return new Claim(exchange, token, now, attempt, content(task));
         });
     }
 
@@ -250,7 +255,10 @@ class Calls {
         var exchange = Locked.task(jdbc, task);
         var owner = release(exchange, claim);
         if (owner) {
-            rememberAnswer(exchange, answer, now);
+            // Отставший ответ датируется началом запроса: иначе он выглядел бы новее сообщения,
+            // которое пришло, пока он шёл, и карточка показала бы ложное отличие.
+            rememberAnswer(
+                    exchange, answer, isOutdated(claim, exchange, answer) ? claim.at() : now);
         }
         if (answer.state() != null) {
             facts.apply(exchange, answer.state(), MessageSource.STATUS_CHECK, null, now);
@@ -313,6 +321,12 @@ class Calls {
                 .param("at", at, Types.TIMESTAMP_WITH_TIMEZONE)
                 .param("task", task)
                 .update();
+    }
+
+    /** Во время запроса пришло сообщение, и ответ говорит о состоянии до него. */
+    private static boolean isOutdated(Claim claim, Locked exchange, Checked answer) {
+        return exchange.appliedVersion() > claim.before().appliedVersion()
+                && (answer.state() == null || answer.state().version() < exchange.appliedVersion());
     }
 
     private void rememberAnswer(Locked before, Checked answer, OffsetDateTime now) {

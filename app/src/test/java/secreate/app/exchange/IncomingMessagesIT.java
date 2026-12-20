@@ -91,6 +91,42 @@ class IncomingMessagesIT extends ExchangeTest {
                 "UNKNOWN_OPERATION");
     }
 
+    /** D10: сервер не должен разобрать тело раньше контроллера, каким бы ни был его тип. */
+    @Test
+    void bodyIsKeptWhateverItsType() {
+        var body = "a=1&b=2".getBytes(StandardCharsets.UTF_8);
+        for (var type :
+                List.of(
+                        "multipart/form-data; boundary=x",
+                        "application/x-www-form-urlencoded",
+                        "text/plain; charset=unknown")) {
+            var response = post(body, "Bearer " + settings.externalToken(), type);
+
+            assertThat(response.statusCode()).as(type).isEqualTo(202);
+            assertThat(kept().getLast().body()).as(type).isEqualTo(body);
+        }
+    }
+
+    /** 202 означает «сохранено»: пока записать нельзя, внешняя система должна повторять. */
+    @Test
+    void messageThatCannotBeSavedIsAskedForAgain() {
+        var task = newTask();
+        var message = message(operation(task), 3, "SUCCEEDED").getBytes(StandardCharsets.UTF_8);
+        jdbc.sql("ALTER TABLE external_message RENAME TO external_message_away").update();
+        try {
+            var refused = post(message);
+
+            assertThat(refused.statusCode()).isEqualTo(503);
+            OpenApiContract.external().assertResponse("receiveMessage", refused);
+        } finally {
+            jdbc.sql("ALTER TABLE external_message_away RENAME TO external_message").update();
+        }
+        expectDelivery(task, "QUEUED");
+
+        assertThat(post(message).statusCode()).isEqualTo(202);
+        expectState(task, "DONE");
+    }
+
     /** D10: ровно 64 КБ ещё помещаются. */
     @Test
     void messageOfExactlyTheLimitIsApplied() {

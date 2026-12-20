@@ -71,12 +71,16 @@ class Alerts {
         return !exchange.alertSince().plus(limit).isAfter(now);
     }
 
+    /** Причина последней неудачи: попытки или запроса статуса, который идёт перед следующей. */
     private Cause lastCause(UUID task) {
         return jdbc.sql(
                         """
-                        SELECT coalesce(cause, 'NONE') FROM attempt
-                        WHERE task_id = ? AND outcome IS NOT NULL
-                        ORDER BY number DESC LIMIT 1
+                        SELECT CASE WHEN e.external_outcome = 'ERROR'
+                                         AND e.external_asked_at >= a.finished_at
+                                    THEN e.external_cause ELSE coalesce(a.cause, 'NONE') END
+                        FROM attempt a JOIN exchange e ON e.task_id = a.task_id
+                        WHERE a.task_id = ? AND a.outcome IS NOT NULL
+                        ORDER BY a.number DESC LIMIT 1
                         """)
                 .param(task)
                 .query(Cause.class)
