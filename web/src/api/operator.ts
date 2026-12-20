@@ -109,8 +109,13 @@ export async function listUnprocessed(
   )) as Answer<'listUnprocessedMessages'>;
 }
 
-export async function startReconciliation(): Promise<void> {
-  await request('POST', '/api/operator/reconciliations');
+export async function startReconciliation(): Promise<
+  Answer<'startReconciliation'>
+> {
+  return (await request(
+    'POST',
+    '/api/operator/reconciliations',
+  )) as Answer<'startReconciliation'>;
 }
 
 export async function listReconciliations(

@@ -5,18 +5,24 @@ import { ProblemQueue } from './ProblemQueue';
 import { ReconciliationCard, Reconciliations } from './Reconciliation';
 import { Unprocessed } from './Unprocessed';
 
+export function OperatorNav() {
+  return (
+    <nav className="sections" aria-label="Разделы">
+      <Link to="/">Очередь проблем</Link>
+      <Link to="/exchanges">Обмен</Link>
+      <Link to="/unprocessed">Неразобранные</Link>
+      <Link to="/reconciliations">Сверка</Link>
+    </nav>
+  );
+}
+
 export function OperatorScreens() {
   const { path, query } = useLocation();
   const [, taskId] = /^\/exchanges\/([^/]+)$/.exec(path) ?? [];
   const [, runId] = /^\/reconciliations\/(\d+)$/.exec(path) ?? [];
   return (
     <>
-      <nav className="sections" aria-label="Разделы">
-        <Link to="/">Очередь проблем</Link>
-        <Link to="/exchanges">Обмен</Link>
-        <Link to="/unprocessed">Неразобранные</Link>
-        <Link to="/reconciliations">Сверка</Link>
-      </nav>
+      <OperatorNav />
       {path === '/' ? (
         <ProblemQueue query={query} />
       ) : path === '/exchanges' ? (

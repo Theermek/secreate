@@ -16,14 +16,23 @@ type ResultFilter = keyof typeof RESULTS;
 const isDay = (value: string | null): value is string =>
   value !== null && /^\d{4}-\d{2}-\d{2}$/.test(value);
 
-/** Период по умолчанию — с начала месяца по сегодня. */
+/** День по часам браузера со сдвигом от сегодняшнего. */
+function dayFromToday(shift: number): string {
+  const date = new Date();
+  date.setDate(date.getDate() + shift);
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/**
+ * Период по умолчанию: с начала месяца по сегодня, с запасом в день в обе стороны.
+ * Сервер считает дни в своём часовом поясе, и он может не совпадать с браузером.
+ */
 function defaultPeriod(): { from: string; to: string } {
-  const now = new Date();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
   return {
-    from: `${now.getFullYear()}-${month}-01`,
-    to: `${now.getFullYear()}-${month}-${day}`,
+    from: `${dayFromToday(-1).slice(0, 8)}01`,
+    to: dayFromToday(1),
   };
 }
 

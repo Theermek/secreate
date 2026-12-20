@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import {
   getReconciliation,
   listReconciliations,
@@ -53,7 +53,13 @@ function Summary({ run }: { run: Run }) {
 export function Reconciliations() {
   const { data, error, reload } = useLoaded(listReconciliations, REFRESH_MS);
   const action = useAction(reload);
-  const running = data?.some(({ status }) => status === 'RUNNING');
+  // Запущенная сверка считается идущей, пока не появилась в списке.
+  const [startedId, setStartedId] = useState<number>();
+  const running =
+    data?.some(({ status }) => status === 'RUNNING') ||
+    (startedId !== undefined && !data?.some(({ id }) => id === startedId));
+  const start = () =>
+    action.run(async () => setStartedId((await startReconciliation()).id));
 
   return (
     <>
@@ -64,7 +70,7 @@ export function Reconciliations() {
           type="button"
           className="primary"
           disabled={action.sending || running}
-          onClick={() => action.run(startReconciliation)}
+          onClick={start}
         >
           {running ? 'Сверка идёт' : 'Запустить сверку'}
         </button>

@@ -8,7 +8,7 @@ import {
 } from './api/client';
 import { InitiatorScreens } from './initiator/InitiatorScreens';
 import { Login } from './Login';
-import { OperatorScreens } from './operator/OperatorScreens';
+import { OperatorNav, OperatorScreens } from './operator/OperatorScreens';
 import { Report } from './Report';
 import { Link, navigate, useLocation } from './router';
 
@@ -118,7 +118,10 @@ export function App() {
           </p>
         )}
         {path === '/report' ? (
-          <Report key={user.login} role={user.role} query={query} />
+          <>
+            {user.role === 'OPERATOR' && <OperatorNav />}
+            <Report key={user.login} role={user.role} query={query} />
+          </>
         ) : user.role === 'INITIATOR' ? (
           <InitiatorScreens key={user.login} login={user.login} />
         ) : (
