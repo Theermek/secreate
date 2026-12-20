@@ -173,11 +173,15 @@ class WorktreeTest(DevCase):
 
     def test_busy_port_is_skipped(self):
         with socket.socket() as busy:
-            try:
-                busy.bind(("127.0.0.1", 8112))
-                busy.listen()
-            except OSError:
-                pass  # порт уже занят настоящим стендом
+            # Порт может держать настоящий стенд или этот же тест в другой копии.
+            # Тот тест скоро его отпустит, поэтому нужен свой, любой из четырёх.
+            for port in range(8110, 8114):
+                try:
+                    busy.bind(("127.0.0.1", port))
+                    busy.listen()
+                    break
+                except OSError:
+                    continue
             self.assertNotEqual(self.settings(self.add())["APP_PORT"], "8110")
 
     def test_verify_stack_takes_name_from_copy_not_environment(self):
