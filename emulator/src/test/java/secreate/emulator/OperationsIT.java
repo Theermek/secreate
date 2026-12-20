@@ -19,6 +19,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -397,21 +398,19 @@ class OperationsIT {
         assertThat(empty.path("items").size()).isZero();
     }
 
-    /** Со схемой пока не сверяется: 400 для этих операций появится в контракте отдельным PR. */
     @ParameterizedTest
-    @ValueSource(
-            strings = {
-                "/api/v1/operations/1",
-                "/api/v1/operations?after=-1",
-                "/api/v1/operations?after=x",
-                "/api/v1/operations?limit=0",
-                "/api/v1/operations?limit=501",
-                "/control/executions?operationId=1",
-                "/control/executions?limit=0",
-                "/control/executions?limit=x"
-            })
-    void refusesMalformedParameters(String path) {
-        assertProblem(emulator.unchecked(path), 400, "MALFORMED_REQUEST");
+    @CsvSource({
+        "getOperation, /api/v1/operations/1",
+        "listOperations, /api/v1/operations?after=-1",
+        "listOperations, /api/v1/operations?after=x",
+        "listOperations, /api/v1/operations?limit=0",
+        "listOperations, /api/v1/operations?limit=501",
+        "listExecutions, /control/executions?operationId=1",
+        "listExecutions, /control/executions?limit=0",
+        "listExecutions, /control/executions?limit=x"
+    })
+    void refusesMalformedParameters(String operation, String path) {
+        assertProblem(emulator.call(operation, path), 400, "MALFORMED_REQUEST");
     }
 
     private void executionDelay(long millis) {

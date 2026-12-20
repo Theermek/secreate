@@ -74,9 +74,9 @@ class EmulatorClient {
         return executions("?operationId=" + operationId).path("total").longValue();
     }
 
-    /** Без сверки с контрактом: для ответов, которых в нём ещё нет. */
-    HttpResponse<String> unchecked(String path) {
-        return send(request(path));
+    /** GET с произвольными параметрами, ответ сверяется с указанной операцией. */
+    HttpResponse<String> call(String operation, String path) {
+        return checked(operation, request(path));
     }
 
     void awaitStatus(UUID operationId, String status) {
