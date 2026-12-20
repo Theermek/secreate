@@ -1,6 +1,7 @@
 package secreate.emulator;
 
 import java.time.OffsetDateTime;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -15,14 +16,19 @@ import secreate.emulator.OperationState.Status;
 @Component
 class Executor {
 
+    private static final String WORK =
+            "SELECT operation_id, version, status, first_attempt_id FROM operation";
+
     private final JdbcClient jdbc;
     private final TransactionTemplate transaction;
     private final Messages messages;
+    private final Modes modes;
 
-    Executor(JdbcClient jdbc, TransactionTemplate transaction, Messages messages) {
+    Executor(JdbcClient jdbc, TransactionTemplate transaction, Messages messages, Modes modes) {
         this.jdbc = jdbc;
         this.transaction = transaction;
         this.messages = messages;
+        this.modes = modes;
     }
 
     private record Work(UUID operationId, long version, Status status, UUID firstAttemptId) {}
@@ -34,21 +40,38 @@ class Executor {
         }
     }
 
+    /** Доводит операцию до результата, не дожидаясь срока. */
+    void completeNow(UUID operationId) {
+        var work = find(operationId).orElseThrow();
+        if (work.status() == Status.ACCEPTED) {
+            change(work.operationId(), work.version(), Status.IN_PROGRESS, null);
+            work = find(operationId).orElseThrow();
+        }
+        if (work.status() == Status.IN_PROGRESS) {
+            execute(work);
+        }
+    }
+
+    /** Без защиты от дублей: ещё одно исполнение в журнале, состояние операции не меняется. */
+    void executeAgain(UUID operationId, UUID attemptId) {
+        var failed = find(operationId).orElseThrow().status() == Status.FAILED;
+        record(operationId, attemptId, failed ? Status.FAILED : Status.SUCCEEDED);
+    }
+
     /** Журнал, новая версия и сообщение — одна транзакция: перезапуск не исполнит второй раз. */
     private boolean advanceOne() {
-        var now = OperationState.now();
+        modes.lockIfArmed();
         var found =
                 jdbc.sql(
-                                """
-                                SELECT operation_id, version, status, first_attempt_id
-                                FROM operation
-                                WHERE status = 'ACCEPTED'
-                                   OR (status = 'IN_PROGRESS' AND execute_at <= :now)
-                                ORDER BY execute_at
-                                LIMIT 1
-                                FOR UPDATE SKIP LOCKED
-                                """)
-                        .param("now", now)
+                                WORK
+                                        + """
+                                         WHERE status = 'ACCEPTED'
+                                            OR (status = 'IN_PROGRESS' AND execute_at <= :now)
+                                        ORDER BY execute_at
+                                        LIMIT 1
+                                        FOR UPDATE SKIP LOCKED
+                                        """)
+                        .param("now", OperationState.now())
                         .query(Work.class)
                         .optional();
         if (found.isEmpty()) {
@@ -56,25 +79,51 @@ class Executor {
         }
         var work = found.get();
         if (work.status() == Status.ACCEPTED) {
-            change(work, Status.IN_PROGRESS, now, null);
+            change(work.operationId(), work.version(), Status.IN_PROGRESS, null);
         } else {
-            jdbc.sql(
-                            """
-                            INSERT INTO execution (operation_id, attempt_id, outcome, executed_at)
-                            VALUES (:operationId, :attemptId, 'SUCCEEDED', :now)
-                            """)
-                    .param("operationId", work.operationId())
-                    .param("attemptId", work.firstAttemptId())
-                    .param("now", now)
-                    .update();
-            change(work, Status.SUCCEEDED, now, "Работа исполнена");
+            execute(work);
         }
         return true;
     }
 
-    private void change(Work work, Status status, OffsetDateTime now, String details) {
-        var state =
-                new OperationState(work.operationId(), work.version() + 1, status, now, details);
+    private Optional<Work> find(UUID operationId) {
+        return jdbc.sql(WORK + " WHERE operation_id = :operationId FOR UPDATE")
+                .param("operationId", operationId)
+                .query(Work.class)
+                .optional();
+    }
+
+    private void execute(Work work) {
+        var outcome = modes.take(Modes.Counter.FAIL_EXECUTIONS) ? Status.FAILED : Status.SUCCEEDED;
+        record(work.operationId(), work.firstAttemptId(), outcome);
+        change(work.operationId(), work.version(), outcome, details(outcome));
+        if (modes.take(Modes.Counter.CONTRADICT_RESULTS)) {
+            // Нарушение контракта: после окончательного состояния приходит противоположное.
+            var opposite = outcome == Status.FAILED ? Status.SUCCEEDED : Status.FAILED;
+            change(work.operationId(), work.version() + 1, opposite, details(opposite));
+        }
+    }
+
+    private static String details(Status outcome) {
+        return outcome == Status.FAILED ? "Исполнитель сообщил о неудаче" : "Работа исполнена";
+    }
+
+    private void record(UUID operationId, UUID attemptId, Status outcome) {
+        jdbc.sql(
+                        """
+                        INSERT INTO execution (operation_id, attempt_id, outcome, executed_at)
+                        VALUES (:operationId, :attemptId, :outcome, :now)
+                        """)
+                .param("operationId", operationId)
+                .param("attemptId", attemptId)
+                .param("outcome", outcome.name())
+                .param("now", OperationState.now())
+                .update();
+    }
+
+    private void change(UUID operationId, long previous, Status status, String details) {
+        OffsetDateTime now = OperationState.now();
+        var state = new OperationState(operationId, previous + 1, status, now, details);
         jdbc.sql(
                         """
                         UPDATE operation
@@ -86,7 +135,7 @@ class Executor {
                 .param("version", state.version())
                 .param("now", now)
                 .param("details", details)
-                .param("operationId", state.operationId())
+                .param("operationId", operationId)
                 .update();
         messages.add(state);
     }

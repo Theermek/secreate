@@ -51,8 +51,10 @@ class Messages {
                     .build();
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final Semaphore free = new Semaphore(MAX_CONCURRENT);
+    private final Modes modes;
 
-    Messages(JdbcClient jdbc, JsonMapper json, EmulatorSettings settings) {
+    Messages(JdbcClient jdbc, JsonMapper json, EmulatorSettings settings, Modes modes) {
+        this.modes = modes;
         this.jdbc = jdbc;
         this.json = json;
         this.settings = settings;
@@ -76,6 +78,9 @@ class Messages {
 
     /** Вызывается в транзакции, которая изменила состояние операции. */
     void add(OperationState state) {
+        var mode = modes.read();
+        var sendAt = state.occurredAt().plus(Modes.delay(mode.messageDelayMs()));
+        var held = mode.reverseMessages() && state.status() == OperationState.Status.IN_PROGRESS;
         var message =
                 new Message(
                         UUID.randomUUID(),
@@ -84,15 +89,42 @@ class Messages {
                         state.status(),
                         state.occurredAt(),
                         state.details());
+        var body = json.writeValueAsString(message);
+        if (modes.take(Modes.Counter.GARBLE_MESSAGES)) {
+            body = body.substring(0, body.length() / 2);
+        }
         jdbc.sql(
                         """
-                        INSERT INTO outgoing_message (operation_id, recipient, body, send_at)
-                        VALUES (:operationId, :recipient, :body, :sendAt)
+                        INSERT INTO outgoing_message
+                            (operation_id, recipient, body, send_at, copies_left, held)
+                        VALUES (:operationId, :recipient, :body, :sendAt, :copies, :held)
                         """)
                 .param("operationId", state.operationId())
                 .param("recipient", recipient.toString())
-                .param("body", json.writeValueAsString(message))
-                .param("sendAt", state.occurredAt())
+                .param("body", body)
+                .param("sendAt", sendAt)
+                .param("copies", mode.messageCopies())
+                .param("held", held)
+                .update();
+        if (state.status() != OperationState.Status.IN_PROGRESS) {
+            release(state.operationId(), sendAt);
+        }
+    }
+
+    /** Придержанное «в работе» встаёт в очередь после результата. */
+    private void release(UUID operationId, OffsetDateTime sendAt) {
+        jdbc.sql(
+                        """
+                        WITH waiting AS (
+                            DELETE FROM outgoing_message
+                            WHERE operation_id = :operationId AND held
+                            RETURNING operation_id, recipient, body, copies_left)
+                        INSERT INTO outgoing_message
+                            (operation_id, recipient, body, send_at, copies_left)
+                        SELECT operation_id, recipient, body, :sendAt, copies_left FROM waiting
+                        """)
+                .param("operationId", operationId)
+                .param("sendAt", sendAt)
                 .update();
     }
 
@@ -135,11 +167,13 @@ class Messages {
                         UPDATE outgoing_message SET send_at = :until
                         WHERE id = (
                             SELECT id FROM outgoing_message AS candidate
-                            WHERE delivered_at IS NULL AND send_at <= :now
+                            WHERE delivered_at IS NULL AND send_at <= :now AND NOT held
+                              -- Режим проверяется при отправке: очередь ждёт, пока он включён.
+                              AND NOT (SELECT drop_messages FROM settings)
                               AND NOT EXISTS (
                                   SELECT 1 FROM outgoing_message AS earlier
                                   WHERE earlier.operation_id = candidate.operation_id
-                                    AND earlier.delivered_at IS NULL
+                                    AND earlier.delivered_at IS NULL AND NOT earlier.held
                                     AND earlier.id < candidate.id)
                             ORDER BY send_at, id
                             LIMIT 1
@@ -155,7 +189,15 @@ class Messages {
 
     private void send(Waiting message) {
         if (isDelivered(message)) {
-            jdbc.sql("UPDATE outgoing_message SET delivered_at = :now WHERE id = :id")
+            // Пока остались копии, сообщение остаётся в очереди и уходит снова.
+            jdbc.sql(
+                            """
+                            UPDATE outgoing_message
+                            SET copies_left = copies_left - 1, send_at = :now,
+                                delivered_at = CASE WHEN copies_left <= 1
+                                    THEN CAST(:now AS timestamptz) END
+                            WHERE id = :id AND delivered_at IS NULL
+                            """)
                     .param("now", OperationState.now())
                     .param("id", message.id())
                     .update();

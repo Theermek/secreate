@@ -1,5 +1,7 @@
 package secreate.emulator;
 
+import jakarta.servlet.http.HttpServletRequest;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -27,16 +29,27 @@ class OperationsController {
     }
 
     @PutMapping(path = "/{operationId}", consumes = MediaType.APPLICATION_JSON_VALUE)
-    ResponseEntity<OperationState> submit(
+    ResponseEntity<?> submit(
             @PathVariable String operationId,
             @RequestHeader("Attempt-Id") String attemptId,
-            @RequestBody(required = false) byte[] body) {
+            @RequestBody(required = false) byte[] body,
+            HttpServletRequest request) {
         var submission =
                 operations.submit(
                         Parameters.uuid("operationId", operationId),
                         Parameters.uuid("Attempt-Id", attemptId),
                         OperationContent.parse(json, body == null ? new byte[0] : body));
-        return ResponseEntity.status(submission.accepted() ? 202 : 200).body(submission.state());
+        var response = ResponseEntity.status(submission.accepted() ? 202 : 200);
+        return switch (submission.answer()) {
+            case NORMAL -> response.body(submission.state());
+            case GARBLED ->
+                    response.contentType(MediaType.APPLICATION_JSON)
+                            .body("{\"operationId\":".getBytes(StandardCharsets.UTF_8));
+            case LOST -> {
+                Connections.drop(request);
+                yield null;
+            }
+        };
     }
 
     @GetMapping("/{operationId}")

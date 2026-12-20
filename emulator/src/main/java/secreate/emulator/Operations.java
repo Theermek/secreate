@@ -1,6 +1,5 @@
 package secreate.emulator;
 
-import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -15,36 +14,75 @@ class Operations {
 
     private static final String STATE = "operation_id, version, status, occurred_at, details";
 
+    /** Ключ блокировки PostgreSQL между приёмом и чтением списка. */
+    static final long LISTING_LOCK = 1;
+
     private final JdbcClient jdbc;
     private final TransactionTemplate transaction;
+    private final Modes modes;
+    private final Executor executor;
 
-    Operations(JdbcClient jdbc, TransactionTemplate transaction) {
+    Operations(JdbcClient jdbc, TransactionTemplate transaction, Modes modes, Executor executor) {
         this.jdbc = jdbc;
         this.transaction = transaction;
+        this.modes = modes;
+        this.executor = executor;
+    }
+
+    /** Что сделать с ответом на отправку. */
+    enum Answer {
+        NORMAL,
+        LOST,
+        GARBLED
     }
 
     /**
      * @param accepted операция принята этой отправкой, а не известна раньше
      */
-    record Submission(boolean accepted, OperationState state) {}
+    record Submission(boolean accepted, OperationState state, Answer answer) {}
 
     /**
      * @param next с какого места читать следующую страницу, null — эта последняя
      */
     record Page(List<OperationState> items, Long next) {}
 
-    /** Известная операция отвечает раньше проверки правил: они могли измениться после приёма. */
+    /**
+     * Разные операции принимаются одновременно. Дубли одной отсекает уникальный operation_id:
+     * вторая вставка ждёт первую и ничего не делает.
+     */
     Submission submit(UUID operationId, UUID attemptId, OperationContent content) {
-        var known = findSame(operationId, content);
-        if (known.isPresent()) {
-            return new Submission(false, known.get());
-        }
-        content.checkRules();
-        return accept(operationId, attemptId, content)
-                .map(state -> new Submission(true, state))
-                // Одновременная отправка той же операции успела раньше.
-                .orElseGet(
-                        () -> new Submission(false, findSame(operationId, content).orElseThrow()));
+        return transaction.execute(_ -> {
+            // Общая с другими приёмами блокировка: её ждёт только чтение списка.
+            jdbc.sql("SELECT pg_advisory_xact_lock_shared(:key)")
+                    .param("key", LISTING_LOCK)
+                    .query((_, _) -> true)
+                    .single();
+            modes.lockIfArmed();
+            var settings = modes.read();
+            var known = findSame(operationId, content);
+            var accepted = false;
+            if (known.isEmpty()) {
+                // Известная операция отвечает раньше проверки правил: они могли измениться.
+                content.checkRules();
+                accepted = accept(operationId, attemptId, content, settings.executionDelayMs());
+                if (!accepted) {
+                    // Одновременная отправка успела раньше, содержание могло отличаться.
+                    findSame(operationId, content);
+                }
+            }
+            if (!accepted && !settings.deduplication()) {
+                executor.executeAgain(operationId, attemptId);
+            }
+            var answer = Answer.NORMAL;
+            if (modes.take(Modes.Counter.LOSE_RESPONSES)) {
+                // Ответ теряется после исполнения, поэтому задержка здесь не действует.
+                executor.completeNow(operationId);
+                answer = Answer.LOST;
+            } else if (modes.take(Modes.Counter.GARBLE_RESPONSES)) {
+                answer = Answer.GARBLED;
+            }
+            return new Submission(accepted, find(operationId).orElseThrow(), answer);
+        });
     }
 
     Optional<OperationState> find(UUID operationId) {
@@ -54,7 +92,26 @@ class Operations {
                 .optional();
     }
 
+    /**
+     * Номер приёма выдаётся до конца транзакции, поэтому меньший мог бы появиться позже большего и
+     * выпасть из постраничного чтения. Список ждёт уже начатые приёмы и на время чтения задерживает
+     * новые.
+     */
     Page list(long after, int limit) {
+        return transaction.execute(_ -> {
+            lockListing();
+            return read(after, limit);
+        });
+    }
+
+    private void lockListing() {
+        jdbc.sql("SELECT pg_advisory_xact_lock(:key)")
+                .param("key", LISTING_LOCK)
+                .query((_, _) -> true)
+                .single();
+    }
+
+    private Page read(long after, int limit) {
         // Лишняя строка показывает, есть ли следующая страница.
         var rows =
                 jdbc.sql(
@@ -70,6 +127,15 @@ class Operations {
         return new Page(
                 items.stream().map(Row::state).toList(),
                 rows.size() > limit ? items.getLast().position() : null);
+    }
+
+    /** Стирает память об операциях вместе с несделанным по ним. Журнал исполнений остаётся. */
+    void forget() {
+        transaction.executeWithoutResult(_ -> {
+            lockListing();
+            jdbc.sql("DELETE FROM operation").update();
+            jdbc.sql("DELETE FROM outgoing_message WHERE delivered_at IS NULL").update();
+        });
     }
 
     private Optional<OperationState> findSame(UUID operationId, OperationContent content) {
@@ -89,40 +155,28 @@ class Operations {
         return known.isPresent() ? find(operationId) : Optional.empty();
     }
 
-    private Optional<OperationState> accept(
-            UUID operationId, UUID attemptId, OperationContent content) {
-        return transaction.execute(_ -> {
-            // Блокировка строки упорядочивает приём: без неё операция с меньшим номером
-            // могла бы появиться позже, и чтение списка по страницам её пропустило бы.
-            var delay =
-                    Duration.ofMillis(
-                            jdbc.sql("SELECT execution_delay_ms FROM settings FOR UPDATE")
-                                    .query(Long.class)
-                                    .single());
-            var now = OperationState.now();
-            return jdbc.sql(
-                            """
-                            INSERT INTO operation (operation_id, kind, subject, description,
-                                due_date, status, version, occurred_at, first_attempt_id,
-                                execute_at)
-                            VALUES (:operationId, :kind, :subject, :description,
-                                CAST(:dueDate AS date), 'ACCEPTED', 1, :now, :attemptId,
-                                :executeAt)
-                            ON CONFLICT (operation_id) DO NOTHING
-                            RETURNING\s\
-                            """
-                                    + STATE)
-                    .param("operationId", operationId)
-                    .param("kind", content.kind())
-                    .param("subject", content.subject())
-                    .param("description", content.description())
-                    .param("dueDate", content.dueDate())
-                    .param("now", now)
-                    .param("attemptId", attemptId)
-                    .param("executeAt", now.plus(delay))
-                    .query(OperationState.class)
-                    .optional();
-        });
+    /** false — эту операцию уже принял одновременный запрос. */
+    private boolean accept(
+            UUID operationId, UUID attemptId, OperationContent content, long delayMs) {
+        var now = OperationState.now();
+        return jdbc.sql(
+                                """
+                                INSERT INTO operation (operation_id, kind, subject, description,
+                                    due_date, status, version, occurred_at, first_attempt_id, execute_at)
+                                VALUES (:operationId, :kind, :subject, :description,
+                                    CAST(:dueDate AS date), 'ACCEPTED', 1, :now, :attemptId, :executeAt)
+                                ON CONFLICT (operation_id) DO NOTHING
+                                """)
+                        .param("operationId", operationId)
+                        .param("kind", content.kind())
+                        .param("subject", content.subject())
+                        .param("description", content.description())
+                        .param("dueDate", content.dueDate())
+                        .param("now", now)
+                        .param("attemptId", attemptId)
+                        .param("executeAt", now.plus(Modes.delay(delayMs)))
+                        .update()
+                == 1;
     }
 
     private record Row(
