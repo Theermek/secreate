@@ -8,6 +8,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * Обмен с внешней системой. Смысл значений и их величины — в docs/spec/states.md, раздел
  * «Расписание».
  *
+ * @param automatic обращаться к внешней системе по расписанию; выключается только в тестах
  * @param url адрес внешней системы
  * @param appToken ключ, с которым приложение вызывает внешнюю систему
  * @param externalToken ключ, с которым внешняя система вызывает приложение
@@ -15,6 +16,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  */
 @ConfigurationProperties("secreate.exchange")
 public record ExchangeSettings(
+        boolean automatic,
         URI url,
         String appToken,
         String externalToken,
