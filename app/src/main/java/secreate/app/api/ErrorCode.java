@@ -13,6 +13,9 @@ public enum ErrorCode {
     KEY_REUSED(HttpStatus.CONFLICT),
     NOT_CORRECTABLE(HttpStatus.CONFLICT),
     ALREADY_CORRECTED(HttpStatus.CONFLICT),
+    STATE_CHANGED(HttpStatus.CONFLICT),
+    ATTEMPT_IN_PROGRESS(HttpStatus.CONFLICT),
+    ACTION_NOT_ALLOWED(HttpStatus.CONFLICT),
     INTERNAL(HttpStatus.INTERNAL_SERVER_ERROR);
 
     private final HttpStatus status;

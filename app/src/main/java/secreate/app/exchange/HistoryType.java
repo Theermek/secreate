@@ -1,6 +1,6 @@
 package secreate.app.exchange;
 
-/** Виды записей истории. Действия оператора из app.openapi.yaml появятся вместе с ними. */
+/** Виды записей истории из app.openapi.yaml. */
 enum HistoryType {
     TASK_CREATED,
     CORRECTION_CREATED,
@@ -10,5 +10,9 @@ enum HistoryType {
     DELIVERY_CHANGED,
     RESULT_CHANGED,
     PROBLEM_OPENED,
-    PROBLEM_RESOLVED
+    PROBLEM_DISMISSED,
+    PROBLEM_RESOLVED,
+    OPERATION_DECLARED_LOST,
+    SEND_REQUESTED,
+    CHECK_REQUESTED
 }

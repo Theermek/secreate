@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.UUID;
 import secreate.app.api.ApiException;
 import secreate.app.api.ApiProblem.FieldError;
-import secreate.app.api.Texts;
+import secreate.app.api.Inputs;
 
 /**
  * Заполненная форма. Поля приходят строками, чтобы ответить сразу обо всех ошибках, а не только о
@@ -40,8 +40,8 @@ record NewTask(
         var content =
                 new TaskContent(
                         parseKind(errors),
-                        parseText("subject", subject, 200, errors),
-                        parseText("description", description, 4000, errors),
+                        Inputs.text("subject", subject, 200, errors),
+                        Inputs.text("description", description, 4000, errors),
                         parseDueDate(errors));
         return new Draft(content, parseCorrects(errors), List.copyOf(errors));
     }
@@ -54,19 +54,6 @@ record NewTask(
         }
         errors.add(new FieldError("kind", "Выберите вид работы"));
         return null;
-    }
-
-    private static String parseText(
-            String field, String value, int maxLength, List<FieldError> errors) {
-        var text = value == null ? "" : Texts.trim(value);
-        if (text.isEmpty()) {
-            errors.add(new FieldError(field, "Заполните поле"));
-        } else if (Texts.length(text) > maxLength) {
-            errors.add(new FieldError(field, "Не больше " + maxLength + " символов"));
-        } else if (!Texts.storable(text)) {
-            errors.add(new FieldError(field, "Недопустимые символы"));
-        }
-        return text;
     }
 
     private LocalDate parseDueDate(List<FieldError> errors) {

@@ -142,7 +142,7 @@ class ExchangeCards {
                 row.getObject("id", UUID.class),
                 row.getLong("number"),
                 row.getString("author"),
-                time(row, "created_at"),
+                Rows.time(row, "created_at"),
                 row.getObject("operation_id", UUID.class),
                 new OperationContent(
                         row.getString("kind"),
@@ -150,26 +150,26 @@ class ExchangeCards {
                         row.getString("description"),
                         row.getObject("due_date", LocalDate.class)),
                 Delivery.valueOf(row.getString("delivery")),
-                status(row, "result"),
+                Rows.status(row, "result"),
                 row.getString("rejection_reason"),
-                link(row, "previous"),
-                link(row, "next"),
+                Rows.link(row, "previous"),
+                Rows.link(row, "next"),
                 row.getLong("applied_version"),
                 row.getObject("result_message_id", Long.class),
                 row.getLong("revision"),
-                time(row, "next_attempt_at"),
-                time(row, "next_check_at"),
+                Rows.time(row, "next_attempt_at"),
+                Rows.time(row, "next_check_at"),
                 new External(
                         Knowledge.valueOf(row.getString("external_outcome")),
-                        time(row, "external_asked_at"),
-                        status(row, "external_status"),
+                        Rows.time(row, "external_asked_at"),
+                        Rows.status(row, "external_status"),
                         row.getObject("external_version", Long.class),
-                        time(row, "external_occurred_at"),
+                        Rows.time(row, "external_occurred_at"),
                         row.getString("external_details"),
                         row.getString("external_error")),
                 row.getBoolean("attempt_in_progress"),
                 row.getLong("attempts_total"),
-                time(row, "known_since"));
+                Rows.time(row, "known_since"));
     }
 
     private List<TaskProblem> problems(UUID taskId, ExternalStatus result) {
@@ -218,19 +218,5 @@ class ExchangeCards {
                 .param(taskId)
                 .query(HistoryEntry.class)
                 .list();
-    }
-
-    private static TaskLink link(ResultSet row, String prefix) throws SQLException {
-        var id = row.getObject(prefix + "_id", UUID.class);
-        return id == null ? null : new TaskLink(id, row.getLong(prefix + "_number"));
-    }
-
-    private static ExternalStatus status(ResultSet row, String column) throws SQLException {
-        var value = row.getString(column);
-        return value == null ? null : ExternalStatus.valueOf(value);
-    }
-
-    private static OffsetDateTime time(ResultSet row, String column) throws SQLException {
-        return row.getObject(column, OffsetDateTime.class);
     }
 }
