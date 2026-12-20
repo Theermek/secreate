@@ -9,8 +9,10 @@ services:
   app:
     environment:
       SECREATE_EXCHANGE_CONNECTTIMEOUT: 1s
-      SECREATE_EXCHANGE_RESPONSETIMEOUT: 2s
-      SECREATE_EXCHANGE_LEASE: 5s
+      # С запасом: на медленной машине ответ за 2 с давал лишнюю попытку и ложный провал.
+      SECREATE_EXCHANGE_RESPONSETIMEOUT: 5s
+      # Захват длиннее соединения и ответа вместе, иначе возможна вторая отправка.
+      SECREATE_EXCHANGE_LEASE: 10s
       SECREATE_EXCHANGE_FIRSTRETRYDELAY: 200ms
       SECREATE_EXCHANGE_MAXRETRYDELAY: 1s
       SECREATE_EXCHANGE_FIRSTSTATUSCHECKDELAY: 500ms

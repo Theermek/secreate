@@ -194,6 +194,16 @@ class WorktreeTest(DevCase):
         names = {call.split()[0] for call in self.log.read_text().splitlines()}
         self.assertEqual(names, {"[secreate-one-verify]"})
 
+    def test_verify_stack_takes_maven_cache_only_when_given(self):
+        docker = self.tmp / "bin/docker"
+        docker.write_text('#!/bin/sh\necho "$COMPOSE_FILE"\nexit 1\n')
+        script = 'set -eu; eval "$(sed -n \'/^env_value() {/,/^}/p;/^smoke() {/,/^}/p\' dev)"; smoke'
+        base = "compose.yaml:ops/compose.verify.yaml"
+        for seed, files in (("", base), ("/m2", base + ":ops/compose.seed.yaml")):
+            result = subprocess.run(["sh", "-c", script], cwd=self.repo, capture_output=True,
+                                    text=True, env={**self.env, "MAVEN_SEED": seed})
+            self.assertEqual(result.stderr.splitlines()[0], files)
+
     def test_doctor_reports_environment_of_another_copy(self):
         copy = self.add()
         self.assertNotIn("чужой стенд", self.dev("doctor", cwd=copy).stderr)

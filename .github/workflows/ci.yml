@@ -36,7 +36,8 @@ jobs:
             web/package-lock.json
             web/api-types/package-lock.json
       - name: Linters, all tests, compose stack
-        run: ./dev verify
+        # Кэш Maven из setup-java передаётся и в сборку образов.
+        run: MAVEN_SEED="$HOME/.m2/repository" ./dev verify
       - name: Test output on failure
         if: failure()
         run: tail -n 200 */target/*-reports/*-output.txt || true
