@@ -55,9 +55,10 @@ export function Reconciliations() {
   const action = useAction(reload);
   // Запущенная сверка считается идущей, пока не появилась в списке.
   const [startedId, setStartedId] = useState<number>();
+  // Увиденную в списке забываем: позже она может выпасть из последних двадцати.
+  if (data?.some(({ id }) => id === startedId)) setStartedId(undefined);
   const running =
-    data?.some(({ status }) => status === 'RUNNING') ||
-    (startedId !== undefined && !data?.some(({ id }) => id === startedId));
+    data?.some(({ status }) => status === 'RUNNING') || startedId !== undefined;
   const start = () =>
     action.run(async () => setStartedId((await startReconciliation()).id));
 
