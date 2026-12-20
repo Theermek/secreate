@@ -54,10 +54,10 @@ record TaskProblem(
                 kind,
                 Cause.valueOf(row.getString("cause")),
                 status,
-                time(row, "opened_at"),
+                Rows.time(row, "opened_at"),
                 allowed(kind, status, result),
                 row.getString("dismissed_by") == null ? null : dismissal(row),
-                time(row, "resolved_at"));
+                Rows.time(row, "resolved_at"));
     }
 
     /** Таблица «Действия оператора» из docs/spec/states.md. */
@@ -77,22 +77,13 @@ record TaskProblem(
     private static Dismissal dismissal(ResultSet row) throws SQLException {
         return new Dismissal(
                 row.getString("dismissed_by"),
-                time(row, "dismissed_at"),
+                Rows.time(row, "dismissed_at"),
                 row.getString("dismissal_reason"),
                 new Known(
                         Delivery.valueOf(row.getString("known_delivery")),
-                        status(row, "known_result"),
+                        Rows.status(row, "known_result"),
                         row.getString("known_error"),
-                        status(row, "known_external_status"),
-                        time(row, "known_external_status_at")));
-    }
-
-    private static ExternalStatus status(ResultSet row, String column) throws SQLException {
-        var value = row.getString(column);
-        return value == null ? null : ExternalStatus.valueOf(value);
-    }
-
-    private static OffsetDateTime time(ResultSet row, String column) throws SQLException {
-        return row.getObject(column, OffsetDateTime.class);
+                        Rows.status(row, "known_external_status"),
+                        Rows.time(row, "known_external_status_at")));
     }
 }

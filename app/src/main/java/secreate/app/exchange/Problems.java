@@ -1,5 +1,6 @@
 package secreate.app.exchange;
 
+import java.sql.Types;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -9,6 +10,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import secreate.app.exchange.Journal.Entry;
+import secreate.app.exchange.TaskProblem.Known;
 
 /** Проблемы для оператора. Вызывающий уже держит блокировку обмена. */
 @Component
@@ -162,6 +164,104 @@ class Problems {
                 .param(taskId)
                 .query(Boolean.class)
                 .single();
+    }
+
+    /**
+     * Снимает с контроля и сохраняет, что было известно. Причина неожиданного сообщения — само
+     * сообщение, поэтому такая проблема сразу закрыта, и следующее откроет новую.
+     */
+    void dismiss(UUID taskId, long problemId, String operator, String reason, OffsetDateTime now) {
+        var known = known(taskId);
+        jdbc.sql(
+                        """
+                        UPDATE problem
+                        SET status = CASE kind WHEN 'UNEXPECTED_MESSAGE' THEN 'RESOLVED'
+                                               ELSE 'DISMISSED' END,
+                            resolved_at = CASE kind WHEN 'UNEXPECTED_MESSAGE'
+                                                    THEN CAST(:now AS timestamptz) END,
+                            dismissed_by = :operator, dismissed_at = :now,
+                            dismissal_reason = :reason, known_delivery = :delivery,
+                            known_result = :result, known_error = :error,
+                            known_external_status = :status, known_external_status_at = :statusAt
+                        WHERE id = :id
+                        """)
+                .param("now", now)
+                .param("operator", operator)
+                .param("reason", reason)
+                .param("delivery", known.delivery().name())
+                .param("result", name(known.result()), Types.VARCHAR)
+                .param("error", known.lastError(), Types.VARCHAR)
+                .param("status", name(known.externalStatus()), Types.VARCHAR)
+                .param("statusAt", known.externalStatusAt(), Types.TIMESTAMP_WITH_TIMEZONE)
+                .param("id", problemId)
+                .update();
+        changed(taskId);
+    }
+
+    /** Закрывает проблему решением оператора. */
+    void close(
+            UUID taskId,
+            long problemId,
+            ProblemKind kind,
+            String operator,
+            String reason,
+            OffsetDateTime now) {
+        jdbc.sql("UPDATE problem SET status = 'RESOLVED', resolved_at = :now WHERE id = :id")
+                .param("now", now)
+                .param("id", problemId)
+                .update();
+        changed(taskId);
+        journal.add(
+                taskId,
+                now,
+                new Entry(
+                                operator,
+                                HistoryType.PROBLEM_RESOLVED,
+                                "Проблема закрыта: " + kind.title())
+                        .because(reason));
+    }
+
+    /**
+     * Что известно сейчас: последняя ошибка обмена и последнее состояние операции, полученное любым
+     * путём. Ошибка отправки не в счёт, если приём с тех пор подтверждён, состояние — если оно
+     * пришло с опозданием.
+     */
+    Known known(UUID taskId) {
+        return jdbc.sql(
+                        """
+                        SELECT e.delivery, e.result,
+                               CASE WHEN e.external_outcome = 'ERROR'
+                                         AND (e.delivery NOT IN ('QUEUED', 'STOPPED')
+                                              OR a.finished_at IS NULL
+                                              OR e.external_asked_at >= a.finished_at)
+                                    THEN e.external_error
+                                    WHEN e.delivery IN ('QUEUED', 'STOPPED')
+                                    THEN a.error END AS last_error,
+                               latest.status AS external_status, latest.at AS external_status_at
+                        FROM exchange e
+                        LEFT JOIN LATERAL (
+                            SELECT error, finished_at FROM attempt
+                            WHERE task_id = e.task_id AND outcome IS NOT NULL
+                            ORDER BY number DESC LIMIT 1) a ON true
+                        LEFT JOIN LATERAL (
+                            SELECT status, at FROM (
+                                SELECT status, received_at AS at, id FROM external_message
+                                WHERE task_id = e.task_id AND disposition <> 'STALE'
+                                  AND (source <> 'MESSAGE'
+                                       OR disposition IN ('APPLIED', 'CONFLICT'))
+                                UNION ALL
+                                SELECT e.external_status, e.external_asked_at, 0
+                                WHERE e.external_outcome = 'FOUND') heard
+                            ORDER BY at DESC, id DESC LIMIT 1) latest ON true
+                        WHERE e.task_id = ?
+                        """)
+                .param(taskId)
+                .query(Known.class)
+                .single();
+    }
+
+    private static String name(ExternalStatus status) {
+        return status == null ? null : status.name();
     }
 
     private void changed(UUID taskId) {

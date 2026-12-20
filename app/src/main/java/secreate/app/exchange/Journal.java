@@ -23,6 +23,7 @@ class Journal {
     }
 
     /**
+     * @param reason почему оператор так решил, null у автоматики
      * @param event то же событие для инициатора, null — ему оно не показывается
      * @param eventText обычными словами, без технических подробностей
      */
@@ -30,37 +31,43 @@ class Journal {
             String actor,
             HistoryType type,
             String text,
+            String reason,
             UUID attemptId,
             Long messageId,
             TaskEvent event,
             String eventText) {
 
         Entry(String actor, HistoryType type, String text) {
-            this(actor, type, text, null, null, null, null);
+            this(actor, type, text, null, null, null, null, null);
+        }
+
+        Entry because(String why) {
+            return new Entry(actor, type, text, why, attemptId, messageId, event, eventText);
         }
 
         Entry about(UUID attempt, Long message) {
-            return new Entry(actor, type, text, attempt, message, event, eventText);
+            return new Entry(actor, type, text, reason, attempt, message, event, eventText);
         }
 
         Entry shown(TaskEvent as, String words) {
-            return new Entry(actor, type, text, attemptId, messageId, as, words);
+            return new Entry(actor, type, text, reason, attemptId, messageId, as, words);
         }
     }
 
     void add(UUID taskId, OffsetDateTime now, Entry entry) {
         jdbc.sql(
                         """
-                        INSERT INTO history (task_id, at, actor, type, text, attempt_id, message_id,
-                                             task_event, task_text)
-                        VALUES (:task, :now, :actor, :type, :text, :attempt, :message,
-                                :event, :eventText)
+                        INSERT INTO history (task_id, at, actor, type, text, reason, attempt_id,
+                                             message_id, task_event, task_text)
+                        VALUES (:task, :now, :actor, :type, :text, :reason, :attempt,
+                                :message, :event, :eventText)
                         """)
                 .param("task", taskId)
                 .param("now", now)
                 .param("actor", entry.actor())
                 .param("type", entry.type().name())
                 .param("text", entry.text())
+                .param("reason", entry.reason(), Types.VARCHAR)
                 .param("attempt", entry.attemptId(), Types.OTHER)
                 .param("message", entry.messageId(), Types.BIGINT)
                 .param("event", entry.event() == null ? null : entry.event().name(), Types.VARCHAR)
