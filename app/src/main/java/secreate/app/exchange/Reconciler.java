@@ -80,16 +80,18 @@ class Reconciler implements SmartInitializingSingleton {
     }
 
     private void execute(Run run) {
-        String error = null;
+        var error = "Внутренняя ошибка приложения";
         try {
             compareAll(run);
+            error = null;
         } catch (FailedException e) {
             error = e.getMessage();
         } catch (RuntimeException e) {
             LOG.error("Сверка {} прервана", run.id(), e);
-            error = "Внутренняя ошибка приложения";
+        } finally {
+            // Даже после нехватки памяти: иначе новую сверку не начать до перезапуска.
+            finish(run, error);
         }
-        finish(run, error);
     }
 
     /** Вместе: увидев конец сверки, оператор сразу может начать новую. */

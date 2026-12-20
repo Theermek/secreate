@@ -86,12 +86,16 @@ class Comparison {
         var forgottenSince =
                 known.externalOutcome() == Knowledge.NOT_FOUND
                         && known.externalAskedAt().isAfter(askedAt);
-        if (known.createdAt().isAfter(run.startedAt()) || forgottenSince) {
+        // Новое состояние или результат всё равно применяется, как и запоздавшее сообщение.
+        var news =
+                state.version() > known.appliedVersion()
+                        || (state.status().isFinal() && known.result() == null);
+        if (known.createdAt().isAfter(run.startedAt()) || (forgottenSince && !news)) {
             return;
         }
         var now = time.now();
         var wasLost = problems.isUnresolved(known.taskId(), ProblemKind.OPERATION_LOST);
-        var overtaken = known.appliedVersion() > state.version();
+        var overtaken = forgottenSince || known.appliedVersion() > state.version();
         lastAnswer.remember(
                 known,
                 new Checked(Knowledge.FOUND, Cause.NONE, null, state, null),

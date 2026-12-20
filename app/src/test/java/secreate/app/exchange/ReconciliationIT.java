@@ -297,6 +297,29 @@ class ReconciliationIT extends ExchangeTest {
         receive(advanced, 3, "SUCCEEDED");
     }
 
+    /** Операцию забыли после чтения списка, но результат в нём новый для нас: терять его нельзя. */
+    @Test
+    void resultFromTheListIsKeptEvenIfTheOperationIsForgotten() throws Exception {
+        var task = accepted();
+        answer(task, Answer.unknownOperation());
+        var hold = new Hold();
+        EXTERNAL.listing(Answer.held(hold, ExternalStub.page(null, state(task, 3, "SUCCEEDED"))));
+        var started = start();
+        hold.awaitRequest();
+        workAfter(Duration.ofMinutes(5));
+        assertThat(openProblems(task)).containsExactly("OPERATION_LOST");
+        hold.release();
+
+        var result = await(started);
+
+        assertThat(findings(result, task)).containsExactly("UPDATED");
+        expectState(task, "DONE");
+        assertThat(openProblems(task)).isEmpty();
+        assertThat(exchange(task).path("external").path("outcome").asString())
+                .as("последним остаётся более поздний ответ")
+                .isEqualTo("NOT_FOUND");
+    }
+
     /** Одновременно идёт одна сверка. */
     @Test
     void secondReconciliationIsRefused() throws Exception {
