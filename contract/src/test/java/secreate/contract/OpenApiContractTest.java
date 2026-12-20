@@ -137,6 +137,7 @@ class OpenApiContractTest {
                 "listProblems",
                 "listExchanges",
                 "listUnprocessedMessages",
+                "sendNow",
                 "getReconciliation"
             })
     void appDescribesInvalidRequests(String operationId) {

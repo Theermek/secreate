@@ -1157,6 +1157,7 @@ export interface operations {
         };
         responses: {
             200: components["responses"]["Exchange"];
+            400: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["ActionConflict"];
         };

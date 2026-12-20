@@ -394,6 +394,7 @@ paths:
                 revision: { type: integer, format: int64 }
       responses:
         '200': { $ref: '#/components/responses/Exchange' }
+        '400': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/ActionConflict' }
 
