@@ -72,8 +72,8 @@ export function App() {
     return (
       <main>
         <p role="alert" className="notice notice-warning">
-          Сервер не отвечает. Страница откроется сама, когда связь
-          восстановится.
+          Сервер сейчас недоступен. Страница откроется сама, когда он снова
+          ответит.
         </p>
       </main>
     );
@@ -110,7 +110,7 @@ export function App() {
       <main>
         {logoutFailed && (
           <p role="alert" className="notice notice-warning">
-            Выйти не удалось: сервер не отвечает. Попробуйте ещё раз.
+            Выйти не удалось. Попробуйте ещё раз.
           </p>
         )}
         {user.role === 'INITIATOR' ? (

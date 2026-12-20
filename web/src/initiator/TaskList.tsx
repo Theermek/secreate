@@ -1,5 +1,5 @@
 import { type FormEvent, useCallback } from 'react';
-import { listMyTasks, type TaskState } from '../api/client';
+import { isProblem, listMyTasks, type TaskState } from '../api/client';
 import { formatDateTime } from '../format';
 import { LoadError } from '../LoadError';
 import { Link, navigate } from '../router';
@@ -85,6 +85,7 @@ export function TaskList({ query }: { query: URLSearchParams }) {
       {error !== undefined && (
         <LoadError error={error} stale={data !== undefined} />
       )}
+      {isProblem(error, 'VALIDATION') && <Link to="/">Сбросить фильтр</Link>}
       {!data && error === undefined && <p>Загрузка…</p>}
       {data?.items.length === 0 && (
         <p>

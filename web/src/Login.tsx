@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from 'react';
-import { isOutcomeUnknown, login, type User } from './api/client';
+import { login, type User } from './api/client';
+import { errorText } from './LoadError';
 
 export function Login({ onLogin }: { onLogin: (user: User) => void }) {
   const [busy, setBusy] = useState(false);
@@ -15,11 +16,7 @@ export function Login({ onLogin }: { onLogin: (user: User) => void }) {
         await login(String(data.get('login')), String(data.get('password'))),
       );
     } catch (failure) {
-      setError(
-        !isOutcomeUnknown(failure) && failure instanceof Error
-          ? failure.message
-          : 'Сервер не отвечает, попробуйте ещё раз.',
-      );
+      setError(errorText(failure));
       setBusy(false);
     }
   };

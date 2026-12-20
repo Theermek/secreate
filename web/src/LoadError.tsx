@@ -1,4 +1,9 @@
-import { isOutcomeUnknown } from './api/client';
+import { ApiError } from './api/client';
+
+/** Ответ по контракту, в том числе 500, несёт текст для пользователя. */
+export function errorText(error: unknown): string {
+  return error instanceof ApiError ? error.message : 'Сервер не отвечает.';
+}
 
 interface Props {
   error: unknown;
@@ -7,13 +12,9 @@ interface Props {
 }
 
 export function LoadError({ error, stale }: Props) {
-  const text =
-    !isOutcomeUnknown(error) && error instanceof Error
-      ? error.message
-      : 'Сервер не отвечает.';
   return (
     <p role="alert" className="notice notice-warning">
-      {text}
+      {errorText(error)}
       {stale && ' Показаны последние полученные данные.'}
     </p>
   );
