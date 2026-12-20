@@ -8,7 +8,8 @@ usage() {
 ./dev setup        включить git-хуки после клонирования
 ./dev check        линтеры и быстрые тесты
 ./dev fix          исправить форматирование, обновить типы интерфейса из OpenAPI
-./dev verify       всё, включая тесты с БД и запуск стенда, нужен Docker
+./dev verify       всё, включая тесты с БД и сценарии на стенде, нужен Docker
+./dev scenario     сценарии на своём стенде: все или названные (./dev scenario S03)
 ./dev doctor       проверить инструменты, Docker и место на диске
 ./dev worktree     рабочие копии для параллельной работы: add, remove, list
 ./dev commits      проверить историю: формат, трейлеры, личная почта
@@ -124,7 +125,7 @@ verify() {
     check_rest
     contracts
     ./mvnw -B -q spotless:check verify
-    smoke
+    scenario
     echo "Полная проверка пройдена."
 }
 
@@ -355,6 +356,18 @@ smoke() {
     done
 }
 
+# Сценарии из scenarios/ на стенде из smoke, все или названные.
+scenario() {
+    # Опечатка в имени не должна стоить сборки стенда.
+    python3 -B scenarios/run.py --check "$@"
+    require_space
+    smoke
+    if ! WEB_URL=$web EMULATOR_URL=$emulator python3 -B scenarios/run.py "$@"; then
+        docker compose logs --tail 50 app emulator >&2
+        exit 1
+    fi
+}
+
 # Ждёт CI именно для этого коммита: последний запуск ветки может оказаться
 # прошлым, а новый GitHub регистрирует с задержкой.
 ci() {
@@ -463,6 +476,7 @@ case "$command" in
     check) check ;;
     fix) fix ;;
     verify) verify ;;
+    scenario) scenario "$@" ;;
     doctor) doctor ;;
     worktree) worktree "$@" ;;
     commits) ./tools/check-commits.sh "$@" ;;
