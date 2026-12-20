@@ -11,6 +11,7 @@ import {
   type OperatorState,
   sampleOperatorState,
 } from './fakeOperator';
+import { type Reportable, report } from './fakeReport';
 import { json, problem } from './fakeResponses';
 
 /**
@@ -82,6 +83,50 @@ export class FakeApi {
   }
 
   private loseNextAction = false;
+
+  private reportable({ login, role }: User): Reportable[] {
+    if (role === 'INITIATOR') {
+      return this.state.tasks
+        .filter(({ author }) => author === login)
+        .flatMap(({ author, task }) => {
+          if (task.state !== 'DONE' && task.state !== 'FAILED') return [];
+          const { id, number, subject, kind, underReview } = task;
+          const result = task.state === 'DONE' ? 'SUCCEEDED' : 'FAILED';
+          const resultAt = task.resultAt ?? task.updatedAt;
+          return [
+            {
+              id,
+              number,
+              subject,
+              kind,
+              author,
+              result,
+              resultAt,
+              underReview,
+            },
+          ];
+        });
+    }
+    return this.operatorState.exchanges.flatMap((exchange) => {
+      const { id, number, subject, author, result, content } = exchange;
+      if (!result) return [];
+      return [
+        {
+          id,
+          number,
+          subject,
+          author,
+          result,
+          kind: content.kind,
+          resultAt:
+            exchange.messages.find(
+              (message) => message.id === exchange.resultMessageId,
+            )?.occurredAt ?? exchange.createdAt,
+          underReview: exchange.openProblems.includes('RESULT_CONFLICT'),
+        },
+      ];
+    });
+  }
 
   /** Следующее действие оператора выполнится, а ответ на него потеряется. */
   loseNextActionAnswer(): void {
@@ -156,6 +201,9 @@ export class FakeApi {
       if (method === 'GET') return json<'getSession'>(200, publicUser(user));
       this.state.user = null;
       return new Response(null, { status: 204 });
+    }
+    if (url.pathname === '/api/report') {
+      return report(this.reportable(user), url.searchParams);
     }
     const forOperator = url.pathname.startsWith('/api/operator/');
     if (forOperator && user.role === 'OPERATOR') {

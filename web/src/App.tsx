@@ -8,8 +8,9 @@ import {
 } from './api/client';
 import { InitiatorScreens } from './initiator/InitiatorScreens';
 import { Login } from './Login';
-import { OperatorScreens } from './operator/OperatorScreens';
-import { Link, navigate } from './router';
+import { OperatorNav, OperatorScreens } from './operator/OperatorScreens';
+import { Report } from './Report';
+import { Link, navigate, useLocation } from './router';
 
 type Session =
   | { status: 'loading' }
@@ -24,6 +25,7 @@ export function App() {
   const [logoutFailed, setLogoutFailed] = useState(false);
   // Опоздавший ответ о прежнем входе не должен отменить новый.
   const turn = useRef(0);
+  const { path, query } = useLocation();
 
   const refresh = useCallback(async () => {
     turn.current += 1;
@@ -103,6 +105,7 @@ export function App() {
         <Link to="/" className="brand">
           Обмен заданиями
         </Link>
+        <Link to="/report">Отчёт</Link>
         <span>{user.name}</span>
         <button type="button" onClick={leave}>
           Выйти
@@ -114,7 +117,12 @@ export function App() {
             Выйти не удалось. Попробуйте ещё раз.
           </p>
         )}
-        {user.role === 'INITIATOR' ? (
+        {path === '/report' ? (
+          <>
+            {user.role === 'OPERATOR' && <OperatorNav />}
+            <Report key={user.login} role={user.role} query={query} />
+          </>
+        ) : user.role === 'INITIATOR' ? (
           <InitiatorScreens key={user.login} login={user.login} />
         ) : (
           <OperatorScreens />
