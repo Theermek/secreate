@@ -262,6 +262,10 @@ dd {
   gap: 1.5rem;
 }
 
+.groups {
+  list-style: none;
+}
+
 .problem + .problem {
   border-top: 1px solid var(--line);
 }

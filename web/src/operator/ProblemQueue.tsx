@@ -7,6 +7,7 @@ import { Pager, pageNumber, withQuery } from '../Pager';
 import { Link, navigate } from '../router';
 import { REFRESH_MS, useLoaded } from '../useLoaded';
 import { CAUSES, PROBLEMS, problemTitle } from './labels';
+import { ProblemGroups } from './ProblemGroups';
 
 const PAGE_SIZE = 20;
 
@@ -40,6 +41,7 @@ export function ProblemQueue({ query }: { query: URLSearchParams }) {
   return (
     <>
       <h1>Очередь проблем</h1>
+      <ProblemGroups />
       <form onSubmit={search} className="filters">
         <label>
           Номер или тема
