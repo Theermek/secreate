@@ -1,5 +1,4 @@
 import type {
-  Answer,
   NewTask,
   Problem,
   TaskDetails,
@@ -7,7 +6,12 @@ import type {
   TaskSummary,
   User,
 } from './client';
-import type { operations } from './schema';
+import {
+  handleOperator,
+  type OperatorState,
+  sampleOperatorState,
+} from './fakeOperator';
+import { json, problem } from './fakeResponses';
 
 /**
  * Поддельный API для тестов и для `npx vite --mode fake`. Данные проверяет компилятор
@@ -18,7 +22,7 @@ import type { operations } from './schema';
 const USERS: (User & { password: string })[] = [
   { login: 'anna', name: 'Анна', role: 'INITIATOR', password: 'anna' },
   { login: 'boris', name: 'Борис', role: 'INITIATOR', password: 'boris' },
-  { login: 'olga', name: 'Ольга', role: 'OPERATOR', password: 'olga' },
+  { login: 'operator1', name: 'Ольга', role: 'OPERATOR', password: 'demo' },
 ];
 
 interface StoredTask {
@@ -30,6 +34,7 @@ interface State {
   user: string | null;
   tasks: StoredTask[];
   keys: Record<string, { body: string; taskId: string }>;
+  operator?: OperatorState;
 }
 
 type Failure = 'lost' | 'unavailable' | 'internal';
@@ -74,6 +79,20 @@ export class FakeApi {
     return this.requests.filter(
       ({ method, path }) => method === 'POST' && path === '/api/tasks',
     );
+  }
+
+  /** Задание изменилось без участия этого оператора. */
+  changeElsewhere(taskNumber: number): void {
+    const exchange = this.operatorState.exchanges.find(
+      ({ number }) => number === taskNumber,
+    );
+    if (exchange) exchange.revision += 1;
+    this.save();
+  }
+
+  private get operatorState(): OperatorState {
+    this.state.operator ??= sampleOperatorState();
+    return this.state.operator;
   }
 
   /** Вход закончился, например после перезапуска сервера. */
@@ -123,7 +142,11 @@ export class FakeApi {
       this.state.user = null;
       return new Response(null, { status: 204 });
     }
-    if (user.role !== 'INITIATOR') {
+    const forOperator = url.pathname.startsWith('/api/operator/');
+    if (forOperator && user.role === 'OPERATOR') {
+      return handleOperator(this.operatorState, user.login, method, url, body);
+    }
+    if (forOperator || user.role !== 'INITIATOR') {
       return problem(403, 'FORBIDDEN', 'Недостаточно прав');
     }
     const own = this.state.tasks
@@ -243,29 +266,6 @@ export class FakeApi {
 
 function publicUser({ login, name, role }: User): User {
   return { login, name, role };
-}
-
-function json<O extends keyof operations>(
-  status: number,
-  body: Answer<O>,
-): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
-}
-
-function problem(
-  status: number,
-  code: Problem['code'],
-  detail: string,
-  extra: Pick<Problem, 'task' | 'fields'> = {},
-): Response {
-  const body: Problem = { status, code, detail, ...extra };
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/problem+json' },
-  });
 }
 
 function list(own: TaskDetails[], query: URLSearchParams): Response {

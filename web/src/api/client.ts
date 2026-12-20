@@ -10,6 +10,17 @@ export type TaskKind = Schemas['TaskKind'];
 export type TaskLink = Schemas['TaskLink'];
 export type TaskState = Schemas['TaskState'];
 export type TaskSummary = Schemas['TaskSummary'];
+export type Cause = Schemas['Cause'];
+export type Delivery = Schemas['Delivery'];
+export type ExchangeDetails = Schemas['ExchangeDetails'];
+export type ExchangeSummary = Schemas['ExchangeSummary'];
+export type ExternalMessage = Schemas['ExternalMessage'];
+export type ExternalStatus = Schemas['ExternalStatus'];
+export type ProblemGroup = Schemas['ProblemGroup'];
+export type ProblemKind = Schemas['ProblemKind'];
+export type ProblemListItem = Schemas['ProblemListItem'];
+export type TaskProblem = Schemas['TaskProblem'];
+export type UnprocessedMessage = Schemas['UnprocessedMessage'];
 
 type JsonOf<R> = R extends { content: { 'application/json': infer B } }
   ? B
@@ -113,7 +124,8 @@ async function refreshXsrfToken(): Promise<void> {
   await call('GET', '/api/session', {}).catch(() => {});
 }
 
-async function request(
+/** Запрос с CSRF и реакцией на конец входа. */
+export async function request(
   method: string,
   path: string,
   options: Options = {},

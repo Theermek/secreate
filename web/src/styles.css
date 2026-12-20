@@ -254,4 +254,33 @@ dd {
 .events {
   margin: 0;
   padding-left: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.sections {
+  display: flex;
+  gap: 1.5rem;
+}
+
+.problem + .problem {
+  border-top: 1px solid var(--line);
+}
+
+.choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 1rem;
+}
+
+.choices input {
+  display: inline;
+  width: auto;
+  margin-right: 0.5rem;
+}
+
+.raw {
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

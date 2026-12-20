@@ -8,6 +8,7 @@ import {
 } from './api/client';
 import { InitiatorScreens } from './initiator/InitiatorScreens';
 import { Login } from './Login';
+import { OperatorScreens } from './operator/OperatorScreens';
 import { Link, navigate } from './router';
 
 type Session =
@@ -116,7 +117,7 @@ export function App() {
         {user.role === 'INITIATOR' ? (
           <InitiatorScreens key={user.login} login={user.login} />
         ) : (
-          <p>Экраны оператора ещё не готовы.</p>
+          <OperatorScreens />
         )}
       </main>
     </>
