@@ -10,6 +10,13 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:${POSTGRES_PORT:8103}/app}
     username: ${DB_USER:app}
     password: ${DB_PASSWORD:${APP_DB_PASSWORD:app}}
+    hikari:
+      # Мс. Меньше, чем внешняя система ждёт ответа на сообщение: ей нужен 503, а не тишина.
+      connection-timeout: 5000
+  servlet:
+    multipart:
+      # Файлы не загружаются, а тело сообщения должно дойти до контроллера нетронутым.
+      enabled: false
   flyway:
     # Демонстрационных пользователей можно выключить и после того, как они созданы.
     ignore-migration-patterns: "*:future,repeatable:missing"
@@ -25,6 +32,7 @@ secreate:
   # Значения из docs/spec/states.md. Любое можно задать переменной, например
   # SECREATE_EXCHANGE_FIRSTRETRYDELAY=1s.
   exchange:
+    automatic: true
     url: ${EXTERNAL_URL:http://localhost:${EMULATOR_PORT:8101}}
     app-token: ${APP_TOKEN:local-app-token}
     external-token: ${EXTERNAL_TOKEN:local-external-token}
