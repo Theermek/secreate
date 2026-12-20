@@ -107,7 +107,12 @@ export function ProblemPanel({ exchange, problem, action }: Props) {
           reason={typed?.kind === open.kind ? typed.reason : ''}
           onReason={(reason) => setTyped({ kind: open.kind, reason })}
           title={ACTIONS[open.kind].label}
-          warning={ACTIONS[open.kind].warning}
+          warning={
+            // С результатом задание уже в отчёте и повторов нет.
+            open.kind === 'DISMISS' && exchange.result
+              ? 'Состояние задания и отчёт не изменятся.'
+              : ACTIONS[open.kind].warning
+          }
           confirm={ACTIONS[open.kind].label}
           sending={action.sending}
           onSubmit={submit}
