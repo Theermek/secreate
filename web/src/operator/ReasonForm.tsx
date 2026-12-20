@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useState } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 
 interface Props {
   title: string;
@@ -9,6 +9,9 @@ interface Props {
   onSubmit: (reason: string) => void;
   onCancel: () => void;
   children?: ReactNode;
+  /** Причину хранит вызывающий: после отказа сервера её не набирают заново. */
+  reason: string;
+  onReason: (reason: string) => void;
 }
 
 export function ReasonForm({
@@ -19,9 +22,9 @@ export function ReasonForm({
   onSubmit,
   onCancel,
   children,
+  reason,
+  onReason,
 }: Props) {
-  const [reason, setReason] = useState('');
-
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (reason.trim()) onSubmit(reason.trim());
@@ -40,7 +43,7 @@ export function ReasonForm({
             rows={3}
             maxLength={1000}
             value={reason}
-            onChange={({ target }) => setReason(target.value)}
+            onChange={({ target }) => onReason(target.value)}
           />
         </label>
         <button type="submit" className="primary" disabled={!reason.trim()}>

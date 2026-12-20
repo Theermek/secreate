@@ -17,9 +17,11 @@ export function ProblemQueue({ query }: { query: URLSearchParams }) {
   const kind = Object.hasOwn(PROBLEMS, rawKind)
     ? (rawKind as ProblemKind)
     : undefined;
-  const cause = Object.hasOwn(CAUSES, rawCause)
-    ? (rawCause as Cause)
-    : undefined;
+  // `NONE` без вида проблемы ничего не уточняет.
+  const cause =
+    Object.hasOwn(CAUSES, rawCause) && (kind || rawCause !== 'NONE')
+      ? (rawCause as Cause)
+      : undefined;
   const q = (query.get('q') ?? '').slice(0, 200);
   const page = pageNumber(query);
 

@@ -81,12 +81,27 @@ export class FakeApi {
     );
   }
 
+  private loseNextAction = false;
+
+  /** Следующее действие оператора выполнится, а ответ на него потеряется. */
+  loseNextActionAnswer(): void {
+    this.loseNextAction = true;
+  }
+
   /** Задание изменилось без участия этого оператора. */
   changeElsewhere(taskNumber: number): void {
     const exchange = this.operatorState.exchanges.find(
       ({ number }) => number === taskNumber,
     );
-    if (exchange) exchange.revision += 1;
+    if (exchange) {
+      exchange.revision += 1;
+      exchange.history.unshift({
+        at: new Date().toISOString(),
+        actor: 'AUTO',
+        type: 'DELIVERY_CHANGED',
+        text: 'Изменено без оператора',
+      });
+    }
     this.save();
   }
 
@@ -144,7 +159,18 @@ export class FakeApi {
     }
     const forOperator = url.pathname.startsWith('/api/operator/');
     if (forOperator && user.role === 'OPERATOR') {
-      return handleOperator(this.operatorState, user.login, method, url, body);
+      const answer = handleOperator(
+        this.operatorState,
+        user.login,
+        method,
+        url,
+        body,
+      );
+      if (method === 'POST' && this.loseNextAction) {
+        this.loseNextAction = false;
+        throw new TypeError('Failed to fetch');
+      }
+      return answer;
     }
     if (forOperator || user.role !== 'INITIATOR') {
       return problem(403, 'FORBIDDEN', 'Недостаточно прав');

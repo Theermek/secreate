@@ -63,7 +63,9 @@ export function useLoaded<T>(
     };
   }, [load, refreshMs]);
 
-  const reload = useCallback(() => restart.current(), []);
+  const reload = useCallback(() => {
+    restart.current();
+  }, []);
   const current = state.load === load ? state : {};
   return { data: current.data, error: current.error, reload };
 }

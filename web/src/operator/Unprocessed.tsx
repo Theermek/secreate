@@ -75,6 +75,7 @@ function Message({
   action: ReturnType<typeof useAction>;
 }) {
   const [closing, setClosing] = useState(false);
+  const [reason, setReason] = useState('');
   const { closure } = message;
   return (
     <li className="card">
@@ -92,6 +93,8 @@ function Message({
           warning="Запись уйдёт из открытых, но сохранится."
           confirm="Закрыть"
           sending={action.sending}
+          reason={reason}
+          onReason={setReason}
           onSubmit={async (reason) => {
             if (await action.run(() => closeUnprocessed(message.id, reason))) {
               setClosing(false);

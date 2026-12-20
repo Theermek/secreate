@@ -11,6 +11,7 @@ export function useAction(reload: () => void) {
   const [message, setMessage] = useState<string | null>(null);
   // Второе нажатие может прийти раньше, чем React заблокирует кнопку.
   const busy = useRef(false);
+  const lastFailed = useRef(false);
 
   /** `true`, если больше спрашивать оператора не о чем. */
   const run = async (action: () => Promise<void>): Promise<boolean> => {
@@ -19,9 +20,11 @@ export function useAction(reload: () => void) {
     setSending(true);
     setMessage(null);
     let finished = true;
+    lastFailed.current = false;
     try {
       await action();
     } catch (error) {
+      lastFailed.current = true;
       if (isOutcomeUnknown(error)) {
         setMessage(
           'Ответ не получен, действие могло выполниться. Проверьте состояние.',
@@ -39,5 +42,8 @@ export function useAction(reload: () => void) {
     return finished;
   };
 
-  return { sending, message, run };
+  /** Последнее действие не прошло или его исход неизвестен. */
+  const failed = () => lastFailed.current;
+
+  return { sending, message, run, failed };
 }
