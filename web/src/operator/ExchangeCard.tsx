@@ -29,9 +29,6 @@ export function ExchangeCard({ taskId }: { taskId: string }) {
 
   return (
     <>
-      <p>
-        <Link to="/">Очередь проблем</Link>
-      </p>
       {error !== undefined && (
         <LoadError error={error} stale={data !== undefined} />
       )}
