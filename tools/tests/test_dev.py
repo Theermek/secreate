@@ -25,6 +25,8 @@ printf '%s' "${FAKE_DEPENDENTS:-}"
 # в переменной.
 FAKE_DOCKER = """#!/bin/sh
 echo "[${COMPOSE_PROJECT_NAME:-}] $*" >>"$FAKE_LOG"
+[ -z "${FAKE_ENV_LOG:-}" ] || echo "${APP_PORT:-unset} ${COMPOSE_FILE:-unset}" >>"$FAKE_ENV_LOG"
+[ "$1" != ps ] || printf '%s' "${FAKE_DOCKER_PS:-}"
 [ "$2" != inspect ] || case " ${FAKE_DOCKER_HAS:-} " in *" $3 "*) ;; *) exit 1 ;; esac
 """
 
@@ -102,7 +104,8 @@ class WorktreeTest(DevCase):
         self.assertEqual(upstream.stdout, "")
 
     def test_bad_names_are_refused(self):
-        for branch in ("one", "feat/Верх", "feat/a/b", "feat/../x", "feat/verify", "feat/a-verify"):
+        for branch in ("one", "feat/Верх", "feat/a/b", "feat/../x", "feat/verify", "feat/a-verify",
+                       "feat/demo", "feat/a-demo"):
             self.assertNotEqual(self.dev("worktree", "add", branch).returncode, 0, branch)
         self.assertFalse(self.copies.exists())
 
@@ -127,6 +130,47 @@ class WorktreeTest(DevCase):
         self.assertFalse([call for call in calls if " rm" in call or "-v" in call.split()])
         self.assertIn("docker volume rm secreate-one_postgres", result.stdout)
         self.assertIn("docker image rm secreate-one-verify-app\n", result.stdout)
+
+    def test_remove_stops_demo_stack_of_the_copy(self):
+        copy = self.add()
+        result = self.dev("worktree", "remove", "one", FAKE_DOCKER_PS="abc123")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.log.read_text().splitlines()
+        self.assertTrue([c for c in calls if c.endswith(
+            "ps -aq --filter label=com.docker.compose.project=secreate-one-demo")], calls)
+        down = [call for call in calls if call.endswith(" down")]
+        self.assertEqual(len(down), 2)
+        self.assertIn(f"-p secreate-one-demo -f {copy}/compose.yaml ", down[1])
+
+    def demo_stack(self, copy):
+        functions = "/^env_value() {/,/^}/p;/^port_is_busy() {/,/^}/p;/^smoke() {/,/^}/p"
+        script = f'set -eu; eval "$(sed -n \'{functions}\' dev)"; smoke demo'
+        self.log.write_text("")
+        return subprocess.run(["sh", "-c", script], cwd=copy, capture_output=True, text=True,
+                              env={**self.env, "FAKE_ENV_LOG": str(self.tmp / "env.log")})
+
+    def test_demo_stack_keeps_usual_ports_and_stays_running(self):
+        copy = self.add()
+        self.demo_stack(copy)
+        calls = self.log.read_text().splitlines()
+        self.assertEqual({call.split()[0] for call in calls}, {"[secreate-one-demo]"})
+        # Единственный down — до сборки: пустые базы. После выхода стенд не гасится.
+        self.assertEqual([call.split()[-1] for call in calls if call.endswith(" down")], ["down"])
+        self.assertTrue(calls[0].endswith(" compose down"), calls)
+        self.assertGreater(len(calls), 1)
+        # Порты берёт compose из .env копии, команда их не подменяет.
+        self.assertEqual(set((self.tmp / "env.log").read_text().splitlines()),
+                         {"unset compose.yaml:ops/compose.demo.yaml"})
+
+    def test_demo_stack_refuses_busy_ports(self):
+        copy = self.add()
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", int(self.settings(copy)["APP_PORT"])))
+            busy.listen()
+            result = self.demo_stack(copy)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Порты стенда заняты", result.stderr)
+        self.assertNotIn(" build", self.log.read_text())
 
     def test_copy_with_uncommitted_work_is_kept_running(self):
         copy = self.add()
