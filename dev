@@ -71,7 +71,6 @@ toolchain() {
         PATH=$(dirname "$found"):$PATH
         export PATH
     fi
-    fetch_maven
 }
 
 # mvnw скачивает Maven при первом запуске, а Maven Central иногда отвечает 429.
@@ -122,6 +121,7 @@ check_rest() {
 
 check() {
     toolchain
+    fetch_maven
     check_rest
     ./mvnw -B -q spotless:check test
 }
@@ -137,6 +137,7 @@ contracts() {
 verify() {
     require_space
     toolchain
+    fetch_maven
     check_rest
     contracts
     ./mvnw -B -q spotless:check verify
@@ -146,6 +147,7 @@ verify() {
 
 fix() {
     toolchain
+    fetch_maven
     web_packages
     npm --prefix web/api-types run --silent generate
     npm --prefix web run --silent fix
