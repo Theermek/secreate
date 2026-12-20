@@ -109,6 +109,16 @@ test('потерянный ответ: действие не повторяет�
   expect(posts()).toHaveLength(1);
 });
 
+test('причина одного действия не подставляется в другое', async () => {
+  await openCard(/Починить ворота/);
+  fireEvent.click(button('Снять с контроля'));
+  typeReason('Известный сбой связи');
+
+  fireEvent.click(button('Признать потерянной'));
+
+  expect(screen.getByLabelText<HTMLTextAreaElement>('Причина').value).toBe('');
+});
+
 test('кнопки только по разрешённым действиям', async () => {
   await openCard(/Доставить мебель/);
   expect(queryButton('Отправить сейчас')).not.toBeNull();

@@ -42,7 +42,8 @@ export function ProblemPanel({ exchange, problem, action }: Props) {
   // Ревизия запоминается при открытии: оператор решает по тому, что видел тогда.
   const [open, setOpen] = useState<{ kind: Action; revision: number }>();
   const [chosen, setChosen] = useState<number>();
-  const [reason, setReason] = useState('');
+  // Причина одного действия не должна подставиться в другое.
+  const [typed, setTyped] = useState<{ kind: Action; reason: string }>();
   const { dismissal } = problem;
   // Действие перестало быть доступным: форма не должна вернуться со старой ревизией.
   if (open && !problem.allowedActions.includes(open.kind)) setOpen(undefined);
@@ -67,7 +68,7 @@ export function ProblemPanel({ exchange, problem, action }: Props) {
     });
     if (finished) setOpen(undefined);
     // Набранное остаётся, только если действие не прошло.
-    if (finished && !action.failed()) setReason('');
+    if (finished && !action.failed()) setTyped(undefined);
   };
 
   return (
@@ -103,8 +104,8 @@ export function ProblemPanel({ exchange, problem, action }: Props) {
       ))}
       {open && problem.allowedActions.includes(open.kind) && (
         <ReasonForm
-          reason={reason}
-          onReason={setReason}
+          reason={typed?.kind === open.kind ? typed.reason : ''}
+          onReason={(reason) => setTyped({ kind: open.kind, reason })}
           title={ACTIONS[open.kind].label}
           warning={ACTIONS[open.kind].warning}
           confirm={ACTIONS[open.kind].label}
