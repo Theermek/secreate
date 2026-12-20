@@ -68,7 +68,11 @@ class Messages {
             OffsetDateTime occurredAt,
             String details) {}
 
-    private record Waiting(long id, String recipient, String body, int failures) {}
+    /**
+     * @param sendAt конец захвата, по нему отправитель узнаёт, что захват ещё его
+     */
+    private record Waiting(
+            long id, String recipient, String body, int failures, OffsetDateTime sendAt) {}
 
     /** Вызывается в транзакции, которая изменила состояние операции. */
     void add(OperationState state) {
@@ -140,7 +144,7 @@ class Messages {
                             ORDER BY send_at, id
                             LIMIT 1
                             FOR UPDATE SKIP LOCKED)
-                        RETURNING id, recipient, body, failures
+                        RETURNING id, recipient, body, failures, send_at
                         """)
                 .param("until", now.plus(LEASE))
                 .param("now", now)
@@ -163,13 +167,15 @@ class Messages {
         if (pause.compareTo(settings.maxMessageRetryDelay()) > 0) {
             pause = settings.maxMessageRetryDelay();
         }
+        // Если захват истёк и сообщение взял другой отправитель, его захват не трогаем.
         jdbc.sql(
                         """
                         UPDATE outgoing_message SET send_at = :next, failures = failures + 1
-                        WHERE id = :id
+                        WHERE id = :id AND send_at = :lease AND delivered_at IS NULL
                         """)
                 .param("next", OperationState.now().plus(pause))
                 .param("id", message.id())
+                .param("lease", message.sendAt())
                 .update();
     }
 
