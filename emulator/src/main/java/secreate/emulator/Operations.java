@@ -1,6 +1,5 @@
 package secreate.emulator;
 
-import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -138,7 +137,7 @@ class Operations {
                 .param("dueDate", content.dueDate())
                 .param("now", now)
                 .param("attemptId", attemptId)
-                .param("executeAt", now.plus(Duration.ofMillis(delayMs)))
+                .param("executeAt", now.plus(Modes.delay(delayMs)))
                 .update();
     }
 

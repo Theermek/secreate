@@ -85,7 +85,7 @@ class Messages {
                     .update();
             return;
         }
-        var sendAt = state.occurredAt().plus(Duration.ofMillis(mode.messageDelayMs()));
+        var sendAt = state.occurredAt().plus(Modes.delay(mode.messageDelayMs()));
         var held = mode.reverseMessages() && state.status() == OperationState.Status.IN_PROGRESS;
         var message =
                 new Message(
@@ -198,9 +198,9 @@ class Messages {
                             """
                             UPDATE outgoing_message
                             SET copies_left = copies_left - 1, send_at = :now,
-                                delivered_at = CASE WHEN copies_left = 1
+                                delivered_at = CASE WHEN copies_left <= 1
                                     THEN CAST(:now AS timestamptz) END
-                            WHERE id = :id
+                            WHERE id = :id AND delivered_at IS NULL
                             """)
                     .param("now", OperationState.now())
                     .param("id", message.id())

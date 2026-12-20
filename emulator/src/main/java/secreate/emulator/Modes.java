@@ -1,5 +1,6 @@
 package secreate.emulator;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,6 +47,13 @@ class Modes {
             int contradictResults,
             int garbleMessages,
             boolean deduplication) {}
+
+    /** Задержка дольше этой неотличима от вечной, а большее время в базу не записать. */
+    private static final long LONGEST_DELAY_MS = 1_000_000_000_000L;
+
+    static Duration delay(long millis) {
+        return Duration.ofMillis(Math.min(millis, LONGEST_DELAY_MS));
+    }
 
     /** Поле контракта и столбец. */
     private static final Map<String, String> COLUMNS = columns();
@@ -119,6 +127,14 @@ class Modes {
                             "Поле " + field + " должно быть true или false");
                 }
                 yield node.booleanValue();
+            }
+            case "executionDelayMs", "messageDelayMs" -> {
+                // Верхней границы у задержек в контракте нет.
+                if (!node.isIntegralNumber() || !node.canConvertToLong() || node.longValue() < 0) {
+                    throw ProblemException.malformed(
+                            "Поле " + field + " должно быть целым не меньше 0");
+                }
+                yield node.longValue();
             }
             default -> {
                 var min = field.equals("messageCopies") ? 1 : 0;

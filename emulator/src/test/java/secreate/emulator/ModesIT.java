@@ -131,7 +131,20 @@ class ModesIT {
         assertThat(submit(id).statusCode()).isEqualTo(503);
         assertThat(emulator.get(id).statusCode()).isEqualTo(503);
         assertThat(emulator.list("").statusCode()).isEqualTo(503);
-        await().atMost(DEADLINE).until(() -> RECEIVED.size() == 2);
+        await().atMost(DEADLINE).until(() -> about(id).size() == 2);
+        assertThat(emulator.executionsOf(id)).isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"availability\": \"HANGING\"}", "{\"denyAccess\": true}"})
+    void finishesAcceptedOperationWhileRefusingCalls(String mode) {
+        var id = UUID.randomUUID();
+        set("{\"executionDelayMs\": 500}");
+        submit(id);
+
+        set(mode);
+
+        await().atMost(DEADLINE).until(() -> about(id).size() == 2);
         assertThat(emulator.executionsOf(id)).isEqualTo(1);
     }
 
@@ -210,8 +223,8 @@ class ModesIT {
 
         emulator.awaitStatus(id, "SUCCEEDED");
 
-        assertThat(RECEIVED).isEmpty();
-        await().atMost(DEADLINE).until(() -> RECEIVED.size() == 2);
+        assertThat(about(id)).isEmpty();
+        await().atMost(DEADLINE).until(() -> about(id).size() == 2);
     }
 
     @Test
@@ -232,24 +245,27 @@ class ModesIT {
 
     @Test
     void sendsEveryMessageSeveralTimes() {
+        var id = UUID.randomUUID();
         set("{\"messageCopies\": 3}");
 
-        submit(UUID.randomUUID());
+        submit(id);
 
-        await().atMost(DEADLINE).until(() -> RECEIVED.size() == 6);
-        assertThat(versions()).containsExactly(2L, 2L, 2L, 3L, 3L, 3L);
-        assertThat(RECEIVED.stream().distinct()).hasSize(2);
+        await().atMost(DEADLINE).until(() -> about(id).size() == 6);
+        assertThat(versions(id)).containsExactly(2L, 2L, 2L, 3L, 3L, 3L);
+        assertThat(about(id).stream().distinct()).hasSize(2);
     }
 
     @Test
     void sendsProgressAfterResult() {
         set("{\"reverseMessages\": true, \"executionDelayMs\": 300}");
 
-        submit(UUID.randomUUID());
+        var id = UUID.randomUUID();
 
-        await().atMost(DEADLINE).until(() -> RECEIVED.size() == 2);
-        assertThat(versions()).containsExactly(3L, 2L);
-        RECEIVED.forEach(m -> CONTRACT.assertRequest("receiveMessage", "application/json", m));
+        submit(id);
+
+        await().atMost(DEADLINE).until(() -> about(id).size() == 2);
+        assertThat(versions(id)).containsExactly(3L, 2L);
+        about(id).forEach(m -> CONTRACT.assertRequest("receiveMessage", "application/json", m));
     }
 
     @Test
@@ -274,9 +290,9 @@ class ModesIT {
 
         submit(id);
 
-        await().atMost(DEADLINE).until(() -> RECEIVED.size() == 3);
-        assertThat(versions()).containsExactly(2L, 3L, 4L);
-        assertThat(RECEIVED.stream().map(m -> JSON.readTree(m).path("status").stringValue()))
+        await().atMost(DEADLINE).until(() -> about(id).size() == 3);
+        assertThat(versions(id)).containsExactly(2L, 3L, 4L);
+        assertThat(about(id).stream().map(m -> JSON.readTree(m).path("status").stringValue()))
                 .containsExactly("IN_PROGRESS", "SUCCEEDED", "FAILED");
         assertThat(json(emulator.get(id)).path("status").stringValue()).isEqualTo("FAILED");
         assertThat(emulator.executionsOf(id)).isEqualTo(1);
@@ -284,14 +300,15 @@ class ModesIT {
 
     @Test
     void garblesNextMessages() {
+        var id = UUID.randomUUID();
         set("{\"garbleMessages\": 1}");
 
-        submit(UUID.randomUUID());
+        submit(id);
 
-        await().atMost(DEADLINE).until(() -> RECEIVED.size() == 2);
-        var messages = List.copyOf(RECEIVED);
-        assertThatThrownBy(() -> JSON.readTree(messages.get(0))).isInstanceOf(Exception.class);
-        CONTRACT.assertRequest("receiveMessage", "application/json", messages.get(1));
+        // Испорченное сообщение обрезано и номера операции целиком не содержит.
+        await().atMost(DEADLINE)
+                .until(() -> about(id).size() == 1 && RECEIVED.stream().anyMatch(this::broken));
+        CONTRACT.assertRequest("receiveMessage", "application/json", about(id).getFirst());
     }
 
     @Test
@@ -390,8 +407,22 @@ class ModesIT {
         }
     }
 
-    private static List<Long> versions() {
-        return RECEIVED.stream().map(m -> JSON.readTree(m).path("version").longValue()).toList();
+    /** Только об операции этого теста: сообщения прошлых могут ещё лететь. */
+    private static List<String> about(UUID id) {
+        return RECEIVED.stream().filter(m -> m.contains(id.toString())).toList();
+    }
+
+    private static List<Long> versions(UUID id) {
+        return about(id).stream().map(m -> JSON.readTree(m).path("version").longValue()).toList();
+    }
+
+    private boolean broken(String message) {
+        try {
+            JSON.readTree(message);
+            return false;
+        } catch (tools.jackson.core.JacksonException e) {
+            return true;
+        }
     }
 
     private static HttpServer startApp() {

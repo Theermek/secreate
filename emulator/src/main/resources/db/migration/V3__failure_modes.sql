@@ -16,6 +16,6 @@ ALTER TABLE settings
     ADD deduplication      boolean NOT NULL DEFAULT true;
 
 ALTER TABLE outgoing_message
-    ADD copies_left integer NOT NULL DEFAULT 1,
+    ADD copies_left integer NOT NULL DEFAULT 1 CHECK (copies_left >= 0),
     -- «В работе» при обратном порядке ждёт, пока в очередь не встанет результат.
     ADD held        boolean NOT NULL DEFAULT false;

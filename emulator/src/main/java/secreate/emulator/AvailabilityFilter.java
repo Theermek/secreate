@@ -50,7 +50,7 @@ class AvailabilityFilter extends OncePerRequestFilter {
         try {
             while (System.nanoTime() < end
                     && modes.read().availability() == Modes.Availability.HANGING) {
-                if (closing.await(100, TimeUnit.MILLISECONDS)) {
+                if (closing.await(500, TimeUnit.MILLISECONDS)) {
                     break;
                 }
             }

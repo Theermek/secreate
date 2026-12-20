@@ -58,6 +58,7 @@
     if (Array.isArray(type)) type.forEach((value) => input.add(new Option(value)));
     else input.type = type === 'flag' ? 'checkbox' : 'number';
     if (type === 'number') input.min = name === 'messageCopies' ? 1 : 0;
+    if (name === 'messageCopies') input.max = 10;
     label.append(title, input);
     $('fields').append(label);
   }
@@ -105,14 +106,19 @@
     }));
   }
 
+  // Ошибку действия убирает только следующее действие, а не обновление по таймеру.
   async function act(action) {
+    $('error').textContent = '';
     try {
       await action();
       await refresh();
-      $('error').textContent = '';
     } catch (error) {
       $('error').textContent = error.message;
     }
+  }
+
+  function poll() {
+    refresh().catch((error) => { $('error').textContent = error.message; });
   }
 
   $('form').onsubmit = (event) => {
@@ -136,8 +142,8 @@
   });
   $('forget').onclick = () => act(() => call('control/forget-operations', { method: 'POST' }));
 
-  act(async () => {});
-  setInterval(() => act(async () => {}), 3000);
+  poll();
+  setInterval(poll, 3000);
 </script>
 </body>
 </html>
