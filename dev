@@ -71,6 +71,17 @@ toolchain() {
         PATH=$(dirname "$found"):$PATH
         export PATH
     fi
+    fetch_maven
+}
+
+# mvnw скачивает Maven при первом запуске, а Maven Central иногда отвечает 429.
+fetch_maven() {
+    for pause in 10 20 40 60; do
+        ./mvnw -v >/dev/null && return
+        echo "Maven не запустился, повтор через $pause с." >&2
+        sleep "$pause"
+    done
+    ./mvnw -v >/dev/null
 }
 
 # Та же старшая версия и не ниже минимальной: 22.12 подходит, 22.9 и 23.0 нет.
@@ -98,6 +109,10 @@ check_rest() {
         sh -n "$script"
     done
     python3 -m json.tool .claude/settings.json >/dev/null
+    image=$(sed -n 's/^FROM maven:\([0-9.]*\)-.*/\1/p' Dockerfile)
+    wrapper=$(sed -n 's:.*/apache-maven-\(.*\)-bin\.zip$:\1:p' .mvn/wrapper/maven-wrapper.properties)
+    [ -n "$image" ] && [ "$image" = "$wrapper" ] ||
+        { echo "Версии Maven расходятся: в Dockerfile '$image', в mvnw '$wrapper'." >&2; exit 1; }
     python3 tools/run_tests.py
     web_packages
     npm --prefix web/api-types run --silent check >/dev/null ||
@@ -331,7 +346,7 @@ smoke() {
     # .env важнее окружения: одно имя на две копии столкнуло бы их проверки.
     project=$(env_value COMPOSE_PROJECT_NAME .)
     COMPOSE_PROJECT_NAME=${project:-${COMPOSE_PROJECT_NAME:-secreate}}-verify
-    COMPOSE_FILE=compose.yaml:ops/compose.verify.yaml
+    COMPOSE_FILE=compose.yaml:ops/compose.verify.yaml${MAVEN_SEED:+:ops/compose.seed.yaml}
     APP_PORT=0 EMULATOR_PORT=0 WEB_PORT=0 POSTGRES_PORT=0
     export COMPOSE_PROJECT_NAME COMPOSE_FILE APP_PORT EMULATOR_PORT WEB_PORT POSTGRES_PORT
     trap 'docker compose down >/dev/null 2>&1' EXIT

@@ -1,0 +1,12 @@
+# Только CI: сборка образов берёт зависимости из кэша Maven самого раннера
+# и не скачивает их из Maven Central второй раз. MAVEN_SEED — каталог repository.
+services:
+  app:
+    build:
+      additional_contexts:
+        maven-seed: ${MAVEN_SEED}
+
+  emulator:
+    build:
+      additional_contexts:
+        maven-seed: ${MAVEN_SEED}
