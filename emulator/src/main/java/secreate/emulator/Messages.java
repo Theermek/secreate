@@ -79,12 +79,6 @@ class Messages {
     /** Вызывается в транзакции, которая изменила состояние операции. */
     void add(OperationState state) {
         var mode = modes.read();
-        if (mode.dropMessages()) {
-            jdbc.sql("DELETE FROM outgoing_message WHERE operation_id = :operationId AND held")
-                    .param("operationId", state.operationId())
-                    .update();
-            return;
-        }
         var sendAt = state.occurredAt().plus(Modes.delay(mode.messageDelayMs()));
         var held = mode.reverseMessages() && state.status() == OperationState.Status.IN_PROGRESS;
         var message =
@@ -174,6 +168,8 @@ class Messages {
                         WHERE id = (
                             SELECT id FROM outgoing_message AS candidate
                             WHERE delivered_at IS NULL AND send_at <= :now AND NOT held
+                              -- Режим проверяется при отправке: очередь ждёт, пока он включён.
+                              AND NOT (SELECT drop_messages FROM settings)
                               AND NOT EXISTS (
                                   SELECT 1 FROM outgoing_message AS earlier
                                   WHERE earlier.operation_id = candidate.operation_id

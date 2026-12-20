@@ -40,7 +40,7 @@ class Executor {
         }
     }
 
-    /** Доводит операцию до результата не дожидаясь срока. Вызывается под блокировкой режимов. */
+    /** Доводит операцию до результата, не дожидаясь срока. */
     void completeNow(UUID operationId) {
         var work = find(operationId).orElseThrow();
         if (work.status() == Status.ACCEPTED) {
@@ -60,7 +60,7 @@ class Executor {
 
     /** Журнал, новая версия и сообщение — одна транзакция: перезапуск не исполнит второй раз. */
     private boolean advanceOne() {
-        modes.lock();
+        modes.lockIfArmed();
         var found =
                 jdbc.sql(
                                 WORK
@@ -69,7 +69,7 @@ class Executor {
                                             OR (status = 'IN_PROGRESS' AND execute_at <= :now)
                                         ORDER BY execute_at
                                         LIMIT 1
-                                        FOR UPDATE
+                                        FOR UPDATE SKIP LOCKED
                                         """)
                         .param("now", OperationState.now())
                         .query(Work.class)

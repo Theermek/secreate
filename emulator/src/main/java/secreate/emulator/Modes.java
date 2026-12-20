@@ -70,9 +70,20 @@ class Modes {
         return jdbc.sql("SELECT * FROM settings").query(Settings.class).single();
     }
 
-    /** Блокирует режимы до конца транзакции: приём и исполнение идут по очереди. */
-    Settings lock() {
-        return jdbc.sql("SELECT * FROM settings FOR UPDATE").query(Settings.class).single();
+    /**
+     * Блокирует режимы, только если взведён хоть один счётчик: тогда они берутся раньше операции. В
+     * обычной работе блокировки нет и разные операции друг друга не ждут.
+     */
+    void lockIfArmed() {
+        jdbc.sql(
+                        """
+                        SELECT id FROM settings
+                        WHERE greatest(lose_responses, garble_responses, fail_executions,
+                            contradict_results, garble_messages) > 0
+                        FOR UPDATE
+                        """)
+                .query(Boolean.class)
+                .optional();
     }
 
     /** Срабатывает ли режим со счётчиком; если да, счётчик уменьшается. */

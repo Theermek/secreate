@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executors;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,6 +39,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Каждый режим сбоя из contract.md, управление только через /control. */
 @SpringBootTest(
@@ -54,6 +56,7 @@ class ModesIT {
     private static final HttpServer APP = startApp();
 
     @Autowired JdbcClient jdbc;
+    @Autowired TransactionTemplate transaction;
     @Autowired EmulatorSettings settings;
     @LocalServerPort int port;
 
@@ -228,19 +231,68 @@ class ModesIT {
     }
 
     @Test
-    void dropsMessages() {
+    void holdsMessagesWhileSendingIsOff() {
         var id = UUID.randomUUID();
         set("{\"dropMessages\": true}");
         submit(id);
 
         emulator.awaitStatus(id, "SUCCEEDED");
+        staysSilentAbout(id);
 
-        assertThat(
-                        jdbc.sql("SELECT count(*) FROM outgoing_message WHERE operation_id = :id")
-                                .param("id", id)
-                                .query(Long.class)
-                                .single())
-                .isZero();
+        set("{\"dropMessages\": false}");
+
+        await().atMost(DEADLINE).until(() -> about(id).size() == 2);
+        assertThat(versions(id)).containsExactly(2L, 3L);
+    }
+
+    @Test
+    void holdsMessagesQueuedBeforeSendingWasOff() {
+        var id = UUID.randomUUID();
+        set("{\"messageDelayMs\": 1000}");
+        submit(id);
+        emulator.awaitStatus(id, "SUCCEEDED");
+
+        set("{\"dropMessages\": true}");
+        staysSilentAbout(id);
+
+        set("{\"dropMessages\": false}");
+        await().atMost(DEADLINE).until(() -> about(id).size() == 2);
+    }
+
+    /** Общей блокировки на приём нет: занятая строка режимов не задерживает чужие операции. */
+    @Test
+    void acceptsAndExecutesWithoutLockingSettings() {
+        var id = UUID.randomUUID();
+
+        transaction.executeWithoutResult(_ -> {
+            jdbc.sql("SELECT id FROM settings FOR UPDATE").query(Boolean.class).single();
+
+            assertThat(submit(id).statusCode()).isEqualTo(202);
+            emulator.awaitStatus(id, "SUCCEEDED");
+        });
+    }
+
+    /** Иначе операция с меньшим номером могла бы появиться после чтения и выпасть из страниц. */
+    @Test
+    void listWaitsForAcceptanceInProgress() throws Exception {
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var list =
+                    transaction.execute(_ -> {
+                        jdbc.sql("SELECT pg_advisory_xact_lock_shared(:key)")
+                                .param("key", Operations.LISTING_LOCK)
+                                .query((_, _) -> true)
+                                .single();
+                        var started = threads.submit(() -> emulator.list(""));
+                        await().during(Duration.ofSeconds(1)).until(() -> !started.isDone());
+                        return started;
+                    });
+
+            assertThat(list.get().statusCode()).isEqualTo(200);
+        }
+    }
+
+    private void staysSilentAbout(UUID id) {
+        await().during(Duration.ofSeconds(2)).until(() -> about(id).isEmpty());
     }
 
     @Test
