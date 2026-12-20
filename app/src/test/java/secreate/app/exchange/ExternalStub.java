@@ -24,6 +24,8 @@ final class ExternalStub implements AutoCloseable {
     private final Queue<Call> calls = new ConcurrentLinkedQueue<>();
     private final Map<UUID, Queue<Answer>> planned = new ConcurrentHashMap<>();
     private volatile Answer usual = Answer.state(1, "ACCEPTED");
+    private final Queue<Answer> pages = new ConcurrentLinkedQueue<>();
+    private final Queue<String> listQueries = new ConcurrentLinkedQueue<>();
 
     record Call(
             String method,
@@ -108,6 +110,7 @@ final class ExternalStub implements AutoCloseable {
             throw new UncheckedIOException(e);
         }
         server.createContext("/api/v1/operations/", this::receive);
+        server.createContext("/api/v1/operations", this::list);
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         server.start();
     }
@@ -131,6 +134,32 @@ final class ExternalStub implements AutoCloseable {
                 .filter(call ->
                         call.method().equals(method) && call.operationId().equals(operationId))
                 .toList();
+    }
+
+    /** Ответы на ближайшие запросы списка операций. */
+    void listing(Answer... answers) {
+        pages.clear();
+        listQueries.clear();
+        pages.addAll(List.of(answers));
+    }
+
+    List<String> listQueries() {
+        return List.copyOf(listQueries);
+    }
+
+    /**
+     * @param next null у последней страницы
+     */
+    static Answer page(Long next, String... states) {
+        return Answer.raw(
+                200, "{\"items\": [" + String.join(",", states) + "], \"next\": " + next + "}");
+    }
+
+    private void list(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            listQueries.add(exchange.getRequestURI().getQuery());
+            pages.remove().send(exchange, null);
+        }
     }
 
     static String stateBody(UUID operationId, long version, String status) {

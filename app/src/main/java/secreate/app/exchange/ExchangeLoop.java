@@ -3,7 +3,6 @@ package secreate.app.exchange;
 import jakarta.annotation.PreDestroy;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Semaphore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
@@ -22,17 +21,17 @@ class ExchangeLoop {
 
     private final ExchangeWorker worker;
     private final ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor();
-    private final Semaphore free;
+    private final CallSlots slots;
 
-    ExchangeLoop(ExchangeWorker worker, ExchangeSettings settings) {
+    ExchangeLoop(ExchangeWorker worker, CallSlots slots) {
         this.worker = worker;
-        this.free = new Semaphore(settings.maxConcurrentCalls());
+        this.slots = slots;
     }
 
     /** Только раздаёт работу. Место занимается до захвата: захваченное не должно ждать очереди. */
     @Scheduled(fixedDelay = 200)
     void dispatch() {
-        while (free.tryAcquire()) {
+        while (slots.tryTake()) {
             var started = false;
             try {
                 var claim = worker.claim().orElse(null);
@@ -43,7 +42,7 @@ class ExchangeLoop {
                 started = true;
             } finally {
                 if (!started) {
-                    free.release();
+                    slots.release();
                 }
             }
         }
@@ -61,7 +60,7 @@ class ExchangeLoop {
             // Захват истечёт, и задание обработается снова.
             LOG.error("Вызов по заданию {} не записан", claim.taskId(), e);
         } finally {
-            free.release();
+            slots.release();
         }
     }
 
