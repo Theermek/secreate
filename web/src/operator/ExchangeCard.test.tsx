@@ -133,6 +133,18 @@ test('кнопки только по разрешённым действиям',
   expect(queryButton('Запросить статус')).toBeNull();
 });
 
+test('снятие с контроля не обещает повторов заданию с результатом', async () => {
+  await openCard(/Заменить окно/);
+  fireEvent.click(button('Снять с контроля'));
+  expect(screen.getByText(/отчёт не изменятся/)).toBeDefined();
+  expect(screen.queryByText(/повторы продолжатся/)).toBeNull();
+  cleanup();
+
+  await openCard(/Починить кондиционер/);
+  fireEvent.click(button('Снять с контроля'));
+  expect(screen.getByText(/повторы продолжатся/)).toBeDefined();
+});
+
 test('без причины действие не подтвердить', async () => {
   await openCard(/Починить кондиционер/);
   fireEvent.click(button('Снять с контроля'));

@@ -1,0 +1,20 @@
+# Дополнение для ./dev demo: база в памяти, чтобы показ начинался с пустых баз и не требовал
+# удалять тома, и паузы короче обычных. Они длиннее, чем в проверке: карточка не должна
+# меняться каждую секунду, пока человек нажимает кнопки.
+services:
+  postgres:
+    volumes:
+      - type: tmpfs
+        target: /var/lib/postgresql
+
+  app:
+    environment:
+      SECREATE_EXCHANGE_CONNECTTIMEOUT: 1s
+      SECREATE_EXCHANGE_RESPONSETIMEOUT: 3s
+      SECREATE_EXCHANGE_LEASE: 10s
+      SECREATE_EXCHANGE_FIRSTRETRYDELAY: 1s
+      SECREATE_EXCHANGE_MAXRETRYDELAY: 10s
+      SECREATE_EXCHANGE_FIRSTSTATUSCHECKDELAY: 2s
+      SECREATE_EXCHANGE_MAXSTATUSCHECKDELAY: 10s
+      SECREATE_EXCHANGE_DELIVERYALERTAFTER: 5s
+      SECREATE_EXCHANGE_RESULTALERTAFTER: 20s
