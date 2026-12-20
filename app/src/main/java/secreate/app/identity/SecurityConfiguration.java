@@ -22,6 +22,7 @@ import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfException;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
+import org.springframework.security.web.firewall.RequestRejectedHandler;
 import secreate.app.api.ApiProblem;
 import secreate.app.api.ErrorCode;
 import tools.jackson.databind.json.JsonMapper;
@@ -44,7 +45,7 @@ class SecurityConfiguration {
                 .authorizeHttpRequests(requests ->
                         requests.requestMatchers("/actuator/health")
                                 .permitAll()
-                                // Иначе отказ сервера до контроллера (400) выглядел бы как 401.
+                                // Иначе сбой сервера до контроллера выглядел бы как 401.
                                 .dispatcherTypeMatchers(DispatcherType.ERROR)
                                 .permitAll()
                                 .requestMatchers(HttpMethod.POST, SESSION)
@@ -69,6 +70,13 @@ class SecurityConfiguration {
                 .requestCache(AbstractHttpConfigurer::disable)
                 .logout(AbstractHttpConfigurer::disable)
                 .build();
+    }
+
+    /** Подозрительный адрес отклоняется раньше всех правил, но с телом из контракта. */
+    @Bean
+    RequestRejectedHandler suspiciousRequests() {
+        return (request, response, cause) ->
+                write(response, ErrorCode.VALIDATION, "Запрос не разобрать");
     }
 
     @Bean

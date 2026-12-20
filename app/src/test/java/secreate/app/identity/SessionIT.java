@@ -114,7 +114,7 @@ class SessionIT extends ApiTest {
         assertThat(client.status("/actuator/env")).isEqualTo(403);
         assertThat(client.status("/error")).isEqualTo(403);
         // Отклонён до контроллера, вход ни при чём.
-        assertThat(client.status("/api/tasks;a=b")).isEqualTo(400);
+        client.get("listMyTasks", "/api/tasks;a=b").expect(400, "VALIDATION");
     }
 
     @Test

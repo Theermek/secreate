@@ -96,6 +96,9 @@ class MyTasksIT extends ApiTest {
                 "page=99999999999",
                 "state=UNKNOWN",
                 "state=&state=DONE",
+                "state=",
+                "page=",
+                "size=",
                 "q=%00"
             })
     void invalidParametersAreRefused(String query) {

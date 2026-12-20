@@ -53,17 +53,17 @@ class TaskController {
             @AuthenticationPrincipal CurrentUser user,
             @RequestParam(name = "state", required = false) List<TaskState> states,
             @RequestParam(required = false) String q,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size) {
-        // Пустое значение среди нескольких Spring превращает в null.
-        if (states != null && states.stream().anyMatch(Objects::isNull)) {
+            @RequestParam(required = false) String page,
+            @RequestParam(required = false) String size) {
+        // Одно пустое значение Spring превращает в пустой список, среди нескольких — в null.
+        if (states != null && (states.isEmpty() || states.stream().anyMatch(Objects::isNull))) {
             throw ApiException.invalid("state", "Недопустимое значение");
         }
         return tasks.list(
                 user,
                 states == null ? List.of() : states,
                 TaskSearch.of(q),
-                new PageQuery(page, size));
+                PageQuery.of(page, size));
     }
 
     @GetMapping("/{taskId}")
