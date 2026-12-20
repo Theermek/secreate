@@ -6,6 +6,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import secreate.app.exchange.Journal.Entry;
 
 /**
  * Что модуль заданий может сделать с обменом. Все методы входят в транзакцию вызывающего: задание
@@ -16,9 +17,11 @@ import org.springframework.transaction.annotation.Transactional;
 public class Exchanges {
 
     private final JdbcClient jdbc;
+    private final Journal journal;
 
-    Exchanges(JdbcClient jdbc) {
+    Exchanges(JdbcClient jdbc, Journal journal) {
         this.jdbc = jdbc;
+        this.journal = journal;
     }
 
     /** Ставит новое задание в очередь на отправку. */
@@ -31,7 +34,8 @@ public class Exchanges {
                 .param("task", taskId)
                 .param("now", now)
                 .update();
-        record(taskId, author, HistoryType.TASK_CREATED, TaskEvent.CREATED, text, now);
+        var entry = new Entry(author, HistoryType.TASK_CREATED, text);
+        journal.add(taskId, now, entry.shown(TaskEvent.CREATED, text));
     }
 
     /** Блокирует обмен до конца транзакции: пока она идёт, доставка не изменится. */
@@ -44,31 +48,7 @@ public class Exchanges {
 
     /** Отмечает у прежнего задания, что вместо него создано новое. Строка уже заблокирована. */
     public void replaced(UUID taskId, String author, String text, OffsetDateTime now) {
-        jdbc.sql("UPDATE exchange SET updated_at = :now WHERE task_id = :task")
-                .param("task", taskId)
-                .param("now", now)
-                .update();
-        record(taskId, author, HistoryType.CORRECTION_CREATED, TaskEvent.REPLACED, text, now);
-    }
-
-    private void record(
-            UUID taskId,
-            String actor,
-            HistoryType type,
-            TaskEvent event,
-            String text,
-            OffsetDateTime now) {
-        jdbc.sql(
-                        """
-                        INSERT INTO history (task_id, at, actor, type, text, task_event, task_text)
-                        VALUES (:task, :now, :actor, :type, :text, :event, :text)
-                        """)
-                .param("task", taskId)
-                .param("now", now)
-                .param("actor", actor)
-                .param("type", type.name())
-                .param("event", event.name())
-                .param("text", text)
-                .update();
+        var entry = new Entry(author, HistoryType.CORRECTION_CREATED, text);
+        journal.add(taskId, now, entry.shown(TaskEvent.REPLACED, text));
     }
 }
