@@ -390,8 +390,9 @@ def reserve_stage(ctx):
     check_errors(verdicts, summary, "З2")
     seconds = ctx.reserve_seconds
     verdicts.add("З3", "пропускная способность записана",
-                 "{:.0f} запросов/с, создано {:.0f} заданий ({:.1f}/с)".format(
-                     metric(summary, "http_reqs", "rate") or 0, metric(summary, "load_created", "count") or 0,
+                 "{:.0f} запросов/с, из них успешных {:.0f}, создано {:.0f} заданий ({:.1f}/с)".format(
+                     metric(summary, "http_reqs", "rate") or 0, metric(summary, "load_ok", "rate") or 0,
+                     metric(summary, "load_created", "count") or 0,
                      (metric(summary, "load_created", "count") or 0) / seconds), None)
     waited = wait_results(start_iso, 300)
     rest = unfinished(start_iso)
@@ -514,8 +515,8 @@ def finish(ctx, verdicts, summary, start_iso, t0, t1, stage, counted=False):
         ctx.expected += int(metric(summary, "load_created", "count") or 0)
     replays = metric(summary, "load_replays", "count") or 0
     bad = metric(summary, "load_replays_bad", "count") or 0
-    verdicts.add("Ц4", "повтор формы с тем же ключом не создаёт второго задания",
-                 "повторов {:.0f}, неверных {:.0f}".format(replays, bad), replays > 0 and bad == 0)
+    verdicts.add("Ц4", "повтор формы с тем же ключом не создаёт второго задания, повторов не меньше 20",
+                 "повторов {:.0f}, неверных {:.0f}".format(replays, bad), replays >= 20 and bad == 0)
     integrity(verdicts, ctx.expected)
     end_iso = db_now()
     ctx.window[stage] = emulator_checks(verdicts, ctx.stats, start_iso, end_iso, t0, t1)
@@ -572,11 +573,19 @@ def environment(ctx):
         "k6": run("docker", "compose", "run", "--rm", "-T", "k6", "version"),
         "images": stand.compose("ps", "--format", "{{.Service}} {{.Image}}").splitlines(),
         "limits": {"app": "512m", "emulator": "512m", "web": "64m"},
+        "database": "в памяти (tmpfs)" if os.environ.get("LOAD_MEMORY") else "на диске, том Docker, как на основном стенде",
         "other_containers_running": run("docker", "ps", "--format", "{{.Names}}").splitlines(),
         "profile": {"seed": ctx.seed_number, "scale": ctx.scale, "day_seconds": ctx.day_seconds,
                     "reserve_seconds": ctx.reserve_seconds, "outage_seconds": ctx.outage_seconds,
                     "recovery_seconds": ctx.recovery_seconds, "recovery_tasks": ctx.recovery_tasks},
     }
+
+
+def tally(all_verdicts):
+    """Сколько критериев выполнено из оценённых (справочные без критерия не считаются) и какие нет."""
+    items = [(stage, i) for stage, v in all_verdicts.items() for i in v.items if i["ok"] is not None]
+    failed = ["{} ({}): {}".format(i["id"], stage, i["value"]) for stage, i in items if not i["ok"]]
+    return len(items) - len(failed), len(items), failed
 
 
 def write_results(ctx, all_verdicts):
@@ -592,7 +601,11 @@ def write_results(ctx, all_verdicts):
     lines = ["# Результаты запуска {}\n".format(ctx.out.name), "Коммит `{}`{}.\n".format(
         ctx.env["commit"], ", **рабочее дерево не чистое**" if ctx.env["tree_dirty"] else ""),
         "Провалов в замерах загрузки дольше 20 с: {}{}.\n".format(
-            len(gaps), " ({} с) — машина могла засыпать, запуск недействителен".format(gaps) if gaps else "")]
+            len(gaps), " ({} с) — машина могла засыпать, запуск недействителен".format(gaps) if gaps else ""),
+        "База: {}.\n".format(ctx.env["database"])]
+    passed, judged, failed = tally(all_verdicts)
+    lines += ["**Критериев выполнено {} из {}.**\n".format(passed, judged)]
+    lines += ["Не выполнены:\n"] + ["- " + text for text in failed] + [""] if failed else []
     for stage, verdicts in all_verdicts.items():
         lines += ["\n## {}\n".format(stage), "| № | Критерий | Результат | |", "|---|---|---|---|"]
         for item in verdicts.items:
@@ -656,9 +669,8 @@ def main():
     finally:
         ctx.stats.stop_flag.set()
         write_results(ctx, all_verdicts)
-    judged = [i for v in all_verdicts.values() for i in v.items if i["ok"] is not None]
-    print("Критериев выполнено {} из {}. Результаты: {}".format(
-        sum(1 for i in judged if i["ok"]), len(judged), ctx.out))
+    passed, judged, failed = tally(all_verdicts)
+    print("Критериев выполнено {} из {}. Результаты: {}".format(passed, judged, ctx.out))
     # Невыполненный критерий — результат, а не сбой: код выхода о нём не говорит.
     return 0
 

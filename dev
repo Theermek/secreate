@@ -340,9 +340,12 @@ worktree_remove() {
     git worktree remove "$copy"
     rmdir "$(copies_dir)" 2>/dev/null || true
     echo "Копия $track удалена, ветка $branch осталась."
-    if docker volume inspect "${project}_postgres" >/dev/null 2>&1; then
-        echo "Остались данные. С разрешения пользователя: docker volume rm ${project}_postgres"
-    fi
+    # Том стенда нагрузки (база на диске) остаётся после запуска, как и том основного стенда.
+    for volume in "${project}_postgres" "${project}-load_postgres"; do
+        if docker volume inspect "$volume" >/dev/null 2>&1; then
+            echo "Остались данные. С разрешения пользователя: docker volume rm $volume"
+        fi
+    done
     images=
     for service in app emulator web verify-app verify-emulator verify-web demo-app demo-emulator demo-web load-app load-emulator load-web; do
         if docker image inspect "$project-$service" >/dev/null 2>&1; then images="$images $project-$service"; fi
@@ -362,6 +365,14 @@ smoke() {
     export COMPOSE_PROJECT_NAME COMPOSE_FILE
     if [ "$mode" = verify ] || [ "$mode" = load ]; then
         [ "$mode" != verify ] || COMPOSE_FILE=$COMPOSE_FILE${MAVEN_SEED:+:ops/compose.seed.yaml}
+        if [ "$mode" = load ]; then
+            COMPOSE_FILE=$COMPOSE_FILE${LOAD_MEMORY:+:ops/compose.load-memory.yaml}
+            # База на диске переживает запуск; чужие данные в замере недопустимы, а удаление тома — решение пользователя.
+            if [ -z "${LOAD_MEMORY:-}" ] && docker volume inspect "${COMPOSE_PROJECT_NAME}_postgres" >/dev/null 2>&1; then
+                echo "Остался том ${COMPOSE_PROJECT_NAME}_postgres от прошлого запуска. С разрешения пользователя: docker volume rm ${COMPOSE_PROJECT_NAME}_postgres" >&2
+                exit 1
+            fi
+        fi
         APP_PORT=0 EMULATOR_PORT=0 WEB_PORT=0 POSTGRES_PORT=0
         export APP_PORT EMULATOR_PORT WEB_PORT POSTGRES_PORT
         trap 'docker compose down >/dev/null 2>&1' EXIT
@@ -415,9 +426,16 @@ TEXT
 
 # Нагрузка из load/ на отдельном стенде: профиль и критерии — docs/load/report.md.
 # Полный запуск идёт около часа и в CI не входит. Результаты остаются в docs/load/runs/.
+# База на диске, как на основном стенде; --memory держит её в памяти, как в первых запусках Н2.
 # --quick проверяет само средство на малых числах, его результаты ничего не доказывают.
+# Том диска остаётся после запуска: следующему нужен чистый, удалять его только с разрешения пользователя.
 load() {
     python3 -B -c 'import ast, sys; ast.parse(open("load/run.py").read())'
+    if [ "${1:-}" = --memory ]; then
+        shift
+        LOAD_MEMORY=1
+        export LOAD_MEMORY
+    fi
     require_space
     smoke load
     # Сон машины сдвигает часы и портит замер, поэтому на macOS запрещаем его на время запуска.
