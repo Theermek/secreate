@@ -11,6 +11,7 @@ usage() {
 ./dev verify       всё, включая тесты с БД и сценарии на стенде, нужен Docker
 ./dev scenario     сценарии на своём стенде: все или названные (./dev scenario S03)
 ./dev demo         стенд с демонстрационными ситуациями, остаётся работать
+./dev load         нагрузка на отдельном стенде, около часа; результаты в docs/load/runs/
 ./dev doctor       проверить инструменты, Docker и место на диске
 ./dev worktree     рабочие копии для параллельной работы: add, remove, list
 ./dev commits      проверить историю: формат, трейлеры, личная почта
@@ -256,11 +257,12 @@ good_track() {
 
 worktree_add() {
     branch=${1:?укажите ветку, например feat/outbox}
-    # Имя, которое кончается на verify или demo, совпало бы со стендом этих команд.
+    # Имя, которое кончается на verify, demo или load, совпало бы со стендом этих команд.
     track=${branch#*/}
     if [ "$track" = "$branch" ] || ! good_track "${branch%%/*}" || ! good_track "$track" ||
-        [ "${track%verify}" != "$track" ] || [ "${track%demo}" != "$track" ]; then
-        echo "Нужна ветка вида тип/имя: строчная латиница, цифры, дефис; имя не кончается на verify и demo." >&2
+        [ "${track%verify}" != "$track" ] || [ "${track%demo}" != "$track" ] ||
+        [ "${track%load}" != "$track" ]; then
+        echo "Нужна ветка вида тип/имя: строчная латиница, цифры, дефис; имя не кончается на verify, demo и load." >&2
         exit 1
     fi
     copy=$(copies_dir)/$track
@@ -330,9 +332,11 @@ worktree_remove() {
     project=$(env_value COMPOSE_PROJECT_NAME "$copy")
     project=${project:-secreate-$track}
     docker compose -p "$project" -f "$copy/compose.yaml" --project-directory "$copy" down
-    if [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$project-demo")" ]; then
-        docker compose -p "$project-demo" -f "$copy/compose.yaml" --project-directory "$copy" down
-    fi
+    for mode in demo load; do
+        if [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$project-$mode")" ]; then
+            docker compose -p "$project-$mode" -f "$copy/compose.yaml" --project-directory "$copy" down
+        fi
+    done
     git worktree remove "$copy"
     rmdir "$(copies_dir)" 2>/dev/null || true
     echo "Копия $track удалена, ветка $branch осталась."
@@ -340,7 +344,7 @@ worktree_remove() {
         echo "Остались данные. С разрешения пользователя: docker volume rm ${project}_postgres"
     fi
     images=
-    for service in app emulator web verify-app verify-emulator verify-web demo-app demo-emulator demo-web; do
+    for service in app emulator web verify-app verify-emulator verify-web demo-app demo-emulator demo-web load-app load-emulator load-web; do
         if docker image inspect "$project-$service" >/dev/null 2>&1; then images="$images $project-$service"; fi
     done
     [ -z "$images" ] || echo "Остались образы. С разрешения пользователя: docker image rm$images"
@@ -356,8 +360,8 @@ smoke() {
     COMPOSE_PROJECT_NAME=${project:-${COMPOSE_PROJECT_NAME:-secreate}}-$mode
     COMPOSE_FILE=compose.yaml:ops/compose.$mode.yaml
     export COMPOSE_PROJECT_NAME COMPOSE_FILE
-    if [ "$mode" = verify ]; then
-        COMPOSE_FILE=$COMPOSE_FILE${MAVEN_SEED:+:ops/compose.seed.yaml}
+    if [ "$mode" = verify ] || [ "$mode" = load ]; then
+        [ "$mode" != verify ] || COMPOSE_FILE=$COMPOSE_FILE${MAVEN_SEED:+:ops/compose.seed.yaml}
         APP_PORT=0 EMULATOR_PORT=0 WEB_PORT=0 POSTGRES_PORT=0
         export APP_PORT EMULATOR_PORT WEB_PORT POSTGRES_PORT
         trap 'docker compose down >/dev/null 2>&1' EXIT
@@ -407,6 +411,23 @@ demo() {
 Остановить: docker compose -p $COMPOSE_PROJECT_NAME down
 Повторный запуск начинает с пустых баз.
 TEXT
+}
+
+# Нагрузка из load/ на отдельном стенде: профиль и критерии — docs/load/report.md.
+# Полный запуск идёт около часа и в CI не входит. Результаты остаются в docs/load/runs/.
+# --quick проверяет само средство на малых числах, его результаты ничего не доказывают.
+load() {
+    python3 -B -c 'import ast, sys; ast.parse(open("load/run.py").read())'
+    require_space
+    smoke load
+    # Сон машины сдвигает часы и портит замер, поэтому на macOS запрещаем его на время запуска.
+    awake=
+    ! command -v caffeinate >/dev/null 2>&1 || awake="caffeinate -ims"
+    # shellcheck disable=SC2086
+    if ! WEB_URL=$web EMULATOR_URL=$emulator $awake python3 -B load/run.py "$@"; then
+        docker compose logs --tail 50 app emulator >&2
+        exit 1
+    fi
 }
 
 # Сценарии из scenarios/ на стенде из smoke, все или названные.
@@ -531,6 +552,7 @@ case "$command" in
     verify) verify ;;
     scenario) scenario "$@" ;;
     demo) demo ;;
+    load) load "$@" ;;
     doctor) doctor ;;
     worktree) worktree "$@" ;;
     commits) ./tools/check-commits.sh "$@" ;;
