@@ -9,6 +9,8 @@ archive  собирает очищенный agent-sessions.tar.gz для сда
 
 Данные лежат вне репозитория: ../secreate-sessions рядом с основной копией,
 одинаково для всех worktree. Другое место задаёт SECREATE_SESSIONS_DIR.
+Сессии вне Claude Code, о которых нет журнала, человек записывает сам
+в manual-sessions.jsonl, по строке на сессию (MANUAL_FIELDS).
 Только стандартная библиотека, Python 3.9+.
 """
 import argparse
@@ -43,13 +45,15 @@ COST_BASIS = {
     "method": "считает сам Claude Code: токены × цены API, вместе с сабагентами "
               "и служебными вызовами",
     "price_source": "https://platform.claude.com/docs/en/about-claude/pricing",
-    "price_checked_at": "2026-12-19",
-    "price_check": "суммы Claude Code 2.1.352 по Opus 5.5 и Haiku 5.5 пересчитаны "
-                   "по этому прайсу и совпали",
+    "price_checked_at": "2026-12-21",
+    "price_check": "суммы Claude Code 2.1.352 по Opus 5.5, Sonnet 5.5 и Haiku 5.5 "
+                   "пересчитаны по этому прайсу и совпали",
     "billing": "работа шла по подписке Claude: эта сумма отдельно не оплачивалась",
 }
 COST_MISSING = "недоступно: Claude Code пишет стоимость при завершении процесса, записи нет"
 COST_IN_PARENT = "отдельно недоступно, входит в стоимость родительской сессии"
+MANUAL_FIELDS = ("id", "tool", "started_at", "task", "outcome")  # обязательные
+MANUAL_NOTE = "сведения внесены вручную: журнала, хуков и показателей расхода нет"
 MAX_CLOCK_GAP = 5  # секунд между событием хука и первой строкой журнала
 INTERNAL_NOTE = ("Служебные вызовы, которые Claude Code делает сам. О них приходит только событие "
                  "окончания: журнала нет, начало, модель и токены недоступны. Стоимость входит "
@@ -520,6 +524,33 @@ def build_untracked_agents(session_id, transcript, events, notes, kind):
         yield record
 
 
+def manual_records(data):
+    """Сессии вне Claude Code со слов человека. Чего он не указал, остаётся null."""
+    for entry in read_lines(data / "manual-sessions.jsonl"):
+        missing = [k for k in MANUAL_FIELDS if not entry.get(k)]
+        if missing:
+            raise SystemExit(f"manual-sessions.jsonl, {entry.get('id')}: нет полей {missing}")
+        ended = entry.get("ended_at")
+        for value in filter(None, (entry["started_at"], ended)):
+            try:
+                aware = datetime.fromisoformat(value).tzinfo is not None
+            except ValueError:
+                aware = False
+            if not aware:
+                raise SystemExit(f"manual-sessions.jsonl, {entry['id']}: время {value} нужно "
+                                 "в ISO 8601 со смещением, например 2026-12-19T12:11:00+06:00")
+        yield {
+            "id": entry["id"], "parent_id": None, "tool": entry["tool"], "type": "session",
+            "kind": "work", "capture": "manual", "manual_entry": True,
+            "started_at": entry["started_at"], "ended_at": ended,
+            "status": "ended" if ended else "unknown",
+            "models": entry.get("models", []), "versions": [], "branches": [], "title": None,
+            "task": entry["task"], "outcome": entry["outcome"], "outcome_source": "manual",
+            "comments": entry.get("comments", []), "tokens": None, "active_ms": None,
+            "tool_calls": {}, "tool_errors": 0, "human_actions": [], "cost": None,
+            "cost_note": MANUAL_NOTE, "runs": [], "hooks_since": None, "transcript": None}
+
+
 def read_meta(path):
     try:
         yield json.loads(path.read_text(encoding="utf-8"))
@@ -570,6 +601,7 @@ def build_registry(data, projects, checkout, alive=process_alive):
         session = build_session(session_id, transcript, rows, notes.get(session_id, []), alive)
         records.append(session)
         records.extend(build_subagents(session_id, transcript, rows, notes, session["kind"]))
+    records.extend(manual_records(data))
     records.sort(key=lambda r: datetime.fromisoformat(r["started_at"] or r["ended_at"] or now()))
     internal = [r for r in records if r["type"] == "internal"]
     records = [r for r in records if r["type"] != "internal"]

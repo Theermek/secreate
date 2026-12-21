@@ -514,6 +514,35 @@ class BuildTest(TempCase):
             out.write('{"type": "assis')
         self.assertEqual(self.build()[1][SID]["tokens"]["output"], 15)
 
+    def test_manual_session_is_marked_and_invents_nothing(self):
+        self.transcript()
+        write_jsonl(self.data / "manual-sessions.jsonl", [{
+            "id": "web-chat", "tool": "веб-чат", "models": ["claude-opus-5-5"],
+            "started_at": "2025-12-31T23:00:00+00:00", "task": "советы", "outcome": "без кода"}])
+        registry, found = self.build()
+        chat = found["web-chat"]
+        self.assertEqual(registry["sessions"][0]["id"], "web-chat")  # раньше агента
+        self.assertEqual((chat["capture"], chat["outcome_source"], chat["status"]),
+                         ("manual", "manual", "unknown"))
+        for field in ("ended_at", "tokens", "active_ms", "cost", "transcript"):
+            self.assertIsNone(chat[field], field)
+        self.assertEqual(chat["commits"], [])
+        self.assertNotIn("web-chat", registry["problems"]["sessions_without_outcome"])
+        self.assertEqual(registry["problems"]["time_conflicts"], [])
+
+    def test_manual_session_without_required_field_is_refused(self):
+        write_jsonl(self.data / "manual-sessions.jsonl", [{"id": "web-chat", "tool": "чат"}])
+        with self.assertRaisesRegex(SystemExit, "started_at"):
+            self.build()
+
+    def test_manual_session_time_needs_offset(self):
+        for value in ("2026-12-19T12:11:00", "вчера"):
+            write_jsonl(self.data / "manual-sessions.jsonl", [{
+                "id": "web-chat", "tool": "чат", "started_at": value, "task": "т",
+                "outcome": "и"}])
+            with self.assertRaisesRegex(SystemExit, "со смещением"):
+                self.build()
+
     def test_build_command_writes_registry(self):
         with mock.patch.dict(os.environ, {"SECREATE_SESSIONS_DIR": str(self.data),
                                           "CLAUDE_CONFIG_DIR": str(self.tmp)}), \
