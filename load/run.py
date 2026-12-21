@@ -445,7 +445,8 @@ def recovery_stage(ctx):
     ctx.expected += count
     step("ждём {} с".format(outage))
     time.sleep(max(0, outage - (time.time() - t0)))
-    delayed = int(scalar("app", "SELECT count(*) FROM problem WHERE kind = 'DELIVERY_DELAYED' AND status = 'OPEN'"))
+    delayed = int(scalar("app", "SELECT count(*) FROM problem p JOIN task t ON t.id = p.task_id WHERE p.kind = "
+                                "'DELIVERY_DELAYED' AND p.status = 'OPEN' AND t.created_at >= '{}'".format(start_iso)))
     attempts = psql("app", "SELECT min(n) FROM (SELECT count(*) AS n FROM attempt a JOIN task t ON t.id = a.task_id "
                            "WHERE t.created_at >= '{}' GROUP BY a.task_id) x".format(start_iso))
     least = int(attempts[0][0] or 0)
@@ -467,12 +468,12 @@ def recovery_stage(ctx):
     def watch():
         while time.time() - t_restore < ctx.recovery_seconds and len(marks) < 3:
             queued = int(scalar("app", "SELECT count(*) FROM exchange e JOIN task t ON t.id = e.task_id "
-                                       "WHERE t.created_at >= '{}' AND t.created_at < '{}' AND e.delivery = 'QUEUED'"
+                                       "WHERE t.created_at >= '{}' AND t.created_at < '{}' AND e.delivery <> 'CONFIRMED'"
                                 .format(start_iso, restore_iso)))
             open_problems = int(scalar("app", "SELECT count(*) FROM problem WHERE kind = 'DELIVERY_DELAYED' AND status = 'OPEN'"))
             no_result = int(scalar("app", "SELECT count(*) FROM exchange e JOIN task t ON t.id = e.task_id "
-                                         "WHERE t.created_at >= '{}' AND t.created_at < '{}' AND e.result IS NULL"
-                                   .format(start_iso, restore_iso)))
+                                         "WHERE t.created_at >= '{}' AND t.created_at < '{}' "
+                                         "AND e.result IS DISTINCT FROM 'SUCCEEDED'".format(start_iso, restore_iso)))
             now = time.time() - t_restore
             for key, done in (("delivered", queued == 0), ("closed", open_problems == 0), ("result", no_result == 0)):
                 if done and key not in marks:
@@ -494,7 +495,8 @@ def recovery_stage(ctx):
     verdicts.add("В4", "все задания дошли до результата ≤ 300 с", show("result"), marks.get("result", 1e9) <= 300)
     ctx.expected += int(metric(summary, "load_created", "count") or 0)
     ctx.extra_replays = ctx.extra_replays + (metric(summary, "load_replays_bad", "count") or 0)
-    finish(ctx, verdicts, summary, start_iso, t0, t1, "recovery", counted=True)
+    # Загрузка — только за время работы пользователей, без десяти минут ожидания.
+    finish(ctx, verdicts, summary, start_iso, t_restore, t1, "recovery", counted=True)
     return verdicts
 
 
@@ -516,7 +518,7 @@ def finish(ctx, verdicts, summary, start_iso, t0, t1, stage, counted=False):
                  "повторов {:.0f}, неверных {:.0f}".format(replays, bad), replays > 0 and bad == 0)
     integrity(verdicts, ctx.expected)
     end_iso = db_now()
-    ctx.window[stage] = emulator_checks(verdicts, ctx.stats, start_iso, end_iso, t0, time.time())
+    ctx.window[stage] = emulator_checks(verdicts, ctx.stats, start_iso, end_iso, t0, t1)
     queue_empty(verdicts)
     ctx.states[stage] = containers(ctx, stage, start_iso, summary)
 
