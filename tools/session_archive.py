@@ -279,7 +279,8 @@ def copy_session(record, root, cleaner, texts, skipped):
 
 def usage_summary(records, at):
     """Календарное время и сумма работы сессий — разные величины."""
-    starts = [r["started_at"] for r in records if r["started_at"]]
+    # Сессия вне Claude Code могла начаться раньше агента: отсчёт идёт от агента.
+    starts = [r["started_at"] for r in records if r["started_at"] and r["capture"] != "manual"]
     first = min(starts, key=datetime.fromisoformat)
     main = [r for r in records if r["type"] == "session"]
     tokens, tools = Counter(), Counter()
@@ -374,6 +375,21 @@ def leaks(root, cleaner):
     return found
 
 
+def manual_sessions(registry):
+    """Строки README о сессиях вне Claude Code: только то, что записал человек."""
+    lines = []
+    for record in registry["sessions"]:
+        if record["capture"] != "manual":
+            continue
+        until = f" по {record['ended_at']}" if record["ended_at"] else ""
+        models = f", модель {', '.join(record['models'])}" if record["models"] else ""
+        lines.append(f"- Вне Claude Code, сведения внесены вручную (`{record['id']}`): "
+                     f"{record['tool']}{models}, с {record['started_at']}{until}. "
+                     f"{record['outcome']}")
+        lines += [f"  {comment}" for comment in record["comments"]]
+    return "\n".join(lines) or "- Сессий вне Claude Code не записано."
+
+
 def readme(meta, usage, registry):
     cost, problems = usage["cost"], {k: v for k, v in registry["problems"].items() if v}
     unfinished = [s["id"] for s in registry["sessions"] if s["status"] == "active"]
@@ -396,6 +412,7 @@ def readme(meta, usage, registry):
 | `transcripts/` | штатные журналы Claude Code: сессии, сабагенты, большие ответы инструментов |
 | `events/` | события хуков: запуски, остановки, вызовы инструментов |
 | `notes.jsonl` | пояснения к сессиям, добавленные во время работы |
+| `manual-sessions.jsonl` | сессии вне Claude Code, записанные человеком вручную |
 
 ## Как читать
 
@@ -409,6 +426,14 @@ def readme(meta, usage, registry):
 - `internal_calls` — служебные вызовы Claude Code, пояснение там же.
 - `outcome_source`: `note` — исход записан вручную, `report` — начало отчёта самого
   сабагента, `last_message` — отчёта не было, взято его последнее сообщение.
+- `capture: manual` и `outcome_source: manual` — сессия вне Claude Code, сведения о ней
+  внесены вручную. Журнала и показателей расхода у неё нет.
+
+## Вмешательства человека
+
+- Сообщения человека и разрешения на действия — в `interventions.json`, там же коммиты
+  с `Manual-Edit: true`.
+{manual_sessions(registry)}
 
 ## Объём
 
@@ -480,7 +505,7 @@ def run(registry, data, repo, commit, final):
                     if row.get(key):
                         row[key] = copied.get(row[key])
             write_rows(root / "events" / path.name, map(cleaner.value, rows))
-        for name in ("notes.jsonl", "hook-errors.jsonl"):
+        for name in ("notes.jsonl", "hook-errors.jsonl", "manual-sessions.jsonl"):
             if (data / name).is_file():
                 write_rows(root / name, map(cleaner.value, sessions.read_lines(data / name)))
         (root / "README.md").write_text(cleaner.text(readme(meta, usage, registry)),

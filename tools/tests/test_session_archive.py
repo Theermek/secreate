@@ -244,6 +244,21 @@ echo '[{"File": "/x/a.jsonl", "StartLine": 3, "RuleID": "some-key"}]' >"$out"; e
         with self.assertRaisesRegex(SystemExit, "redact.txt"):
             self.archive()
 
+    def test_manual_session_is_described_and_does_not_move_calendar(self):
+        write_jsonl(self.data / "manual-sessions.jsonl", [{
+            "id": "web-chat", "tool": "веб-чат", "models": ["claude-opus-5-5"],
+            "started_at": "2025-12-31T23:00:00+00:00", "task": "советы",
+            "outcome": "Код там не писался."}])
+        self.assertEqual(self.archive(), 0)
+        files = self.contents()
+        self.assertIn("web-chat", files["manual-sessions.jsonl"])
+        section = files["README.md"].split("## Вмешательства человека")[1].split("##")[0]
+        self.assertIn("сведения внесены вручную (`web-chat`): веб-чат, модель claude-opus-5-5, "
+                      "с 2025-12-31T23:00:00+00:00. Код там не писался.", section)
+        usage = json.loads(files["usage.json"])
+        self.assertTrue(usage["calendar"]["from"].startswith("2026-01-01"))
+        self.assertIn("web-chat", usage["cost"]["unknown_for"])
+
     def test_commit_must_be_published(self):
         self.git("commit", "-q", "--allow-empty", "-m", "feat: local\n\nManual-Edit: true")
         with self.assertRaisesRegex(SystemExit, "origin/main"):
