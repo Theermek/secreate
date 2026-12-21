@@ -535,6 +535,14 @@ class BuildTest(TempCase):
         with self.assertRaisesRegex(SystemExit, "started_at"):
             self.build()
 
+    def test_manual_session_time_needs_offset(self):
+        for value in ("2026-12-19T12:11:00", "вчера"):
+            write_jsonl(self.data / "manual-sessions.jsonl", [{
+                "id": "web-chat", "tool": "чат", "started_at": value, "task": "т",
+                "outcome": "и"}])
+            with self.assertRaisesRegex(SystemExit, "со смещением"):
+                self.build()
+
     def test_build_command_writes_registry(self):
         with mock.patch.dict(os.environ, {"SECREATE_SESSIONS_DIR": str(self.data),
                                           "CLAUDE_CONFIG_DIR": str(self.tmp)}), \

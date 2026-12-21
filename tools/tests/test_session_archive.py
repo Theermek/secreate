@@ -254,7 +254,7 @@ echo '[{"File": "/x/a.jsonl", "StartLine": 3, "RuleID": "some-key"}]' >"$out"; e
         self.assertIn("web-chat", files["manual-sessions.jsonl"])
         section = files["README.md"].split("## Вмешательства человека")[1].split("##")[0]
         self.assertIn("сведения внесены вручную (`web-chat`): веб-чат, модель claude-opus-5-5, "
-                      "с 2025-12-31T23:00:00+00:00. Код там не писался.", section)
+                      "с 2025-12-31T23:00:00+00:00. советы. Код там не писался.", section)
         usage = json.loads(files["usage.json"])
         self.assertTrue(usage["calendar"]["from"].startswith("2026-01-01"))
         self.assertIn("web-chat", usage["cost"]["unknown_for"])

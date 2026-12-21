@@ -385,7 +385,7 @@ def manual_sessions(registry):
         models = f", модель {', '.join(record['models'])}" if record["models"] else ""
         lines.append(f"- Вне Claude Code, сведения внесены вручную (`{record['id']}`): "
                      f"{record['tool']}{models}, с {record['started_at']}{until}. "
-                     f"{record['outcome']}")
+                     f"{record['task']}. {record['outcome']}")
         lines += [f"  {comment}" for comment in record["comments"]]
     return "\n".join(lines) or "- Сессий вне Claude Code не записано."
 

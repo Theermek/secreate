@@ -531,6 +531,14 @@ def manual_records(data):
         if missing:
             raise SystemExit(f"manual-sessions.jsonl, {entry.get('id')}: нет полей {missing}")
         ended = entry.get("ended_at")
+        for value in filter(None, (entry["started_at"], ended)):
+            try:
+                aware = datetime.fromisoformat(value).tzinfo is not None
+            except ValueError:
+                aware = False
+            if not aware:
+                raise SystemExit(f"manual-sessions.jsonl, {entry['id']}: время {value} нужно "
+                                 "в ISO 8601 со смещением, например 2026-12-19T12:11:00+06:00")
         yield {
             "id": entry["id"], "parent_id": None, "tool": entry["tool"], "type": "session",
             "kind": "work", "capture": "manual", "manual_entry": True,
