@@ -277,12 +277,22 @@ class WorktreeTest(DevCase):
         files = {c.split()[0] for c in self.log.read_text().splitlines() if " volume inspect" not in c}
         self.assertEqual(files, {"compose.yaml:ops/compose.load.yaml:ops/compose.load-memory.yaml"})
 
-    def test_load_on_disk_refuses_leftover_volume(self):
+    def test_load_on_disk_removes_only_its_own_leftover_volume(self):
         copy = self.add()
-        result = self.load_stack(copy, FAKE_VOLUME="1")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("docker volume rm secreate-one-load_postgres", result.stderr)
-        self.assertNotIn(" build", self.log.read_text())
+        result = self.load_stack(copy, FAKE_VOLUME="1", COMPOSE_PROJECT_NAME="secreate")
+        self.assertIn("secreate-one-load_postgres", result.stderr)
+        calls = self.log.read_text().splitlines()
+        removed = [c.split(" ", 1)[1] for c in calls if " volume rm" in c]
+        # Единственное удаление — том стенда нагрузки этой копии, не основного стенда и не других копий.
+        self.assertEqual(removed, ["volume rm secreate-one-load_postgres"])
+        # Контейнеры остановлены до удаления и до сборки.
+        order = [i for i, c in enumerate(calls) if c.endswith(" compose down") or " volume rm" in c or " build" in c]
+        self.assertTrue(calls[order[0]].endswith(" compose down"))
+
+    def test_load_in_memory_removes_no_volume(self):
+        copy = self.add()
+        self.load_stack(copy, FAKE_VOLUME="1", LOAD_MEMORY="1")
+        self.assertFalse([c for c in self.log.read_text().splitlines() if " volume rm" in c])
 
     def test_verify_stack_takes_maven_cache_only_when_given(self):
         docker = self.tmp / "bin/docker"

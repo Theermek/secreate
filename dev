@@ -11,7 +11,8 @@ usage() {
 ./dev verify       всё, включая тесты с БД и сценарии на стенде, нужен Docker
 ./dev scenario     сценарии на своём стенде: все или названные (./dev scenario S03)
 ./dev demo         стенд с демонстрационными ситуациями, остаётся работать
-./dev load         нагрузка на отдельном стенде, около часа; результаты в docs/load/runs/
+./dev load         нагрузка на отдельном стенде, около часа; результаты в docs/load/runs/; база на диске,
+                   том стенда нагрузки (только он) удаляется перед каждым запуском; --memory: база в памяти
 ./dev doctor       проверить инструменты, Docker и место на диске
 ./dev worktree     рабочие копии для параллельной работы: add, remove, list
 ./dev commits      проверить историю: формат, трейлеры, личная почта
@@ -367,10 +368,17 @@ smoke() {
         [ "$mode" != verify ] || COMPOSE_FILE=$COMPOSE_FILE${MAVEN_SEED:+:ops/compose.seed.yaml}
         if [ "$mode" = load ]; then
             COMPOSE_FILE=$COMPOSE_FILE${LOAD_MEMORY:+:ops/compose.load-memory.yaml}
-            # База на диске переживает запуск; чужие данные в замере недопустимы, а удаление тома — решение пользователя.
+            # База на диске переживает запуск, а замер должен начинаться с пустой. Пользователь разрешил
+            # этой команде удалять том своего стенда нагрузки и только его: имя кончается на -load, а имена
+            # основного стенда и копий не могут (ветка на load отвергается, ./dev worktree add).
+            case "$COMPOSE_PROJECT_NAME" in
+                *-load) ;;
+                *) echo "Неожиданное имя стенда нагрузки: $COMPOSE_PROJECT_NAME" >&2; exit 1 ;;
+            esac
             if [ -z "${LOAD_MEMORY:-}" ] && docker volume inspect "${COMPOSE_PROJECT_NAME}_postgres" >/dev/null 2>&1; then
-                echo "Остался том ${COMPOSE_PROJECT_NAME}_postgres от прошлого запуска. С разрешения пользователя: docker volume rm ${COMPOSE_PROJECT_NAME}_postgres" >&2
-                exit 1
+                echo "Удаляется том ${COMPOSE_PROJECT_NAME}_postgres от прошлого запуска нагрузки." >&2
+                docker compose down >/dev/null 2>&1 || true
+                docker volume rm "${COMPOSE_PROJECT_NAME}_postgres" >/dev/null
             fi
         fi
         APP_PORT=0 EMULATOR_PORT=0 WEB_PORT=0 POSTGRES_PORT=0
@@ -428,7 +436,8 @@ TEXT
 # Полный запуск идёт около часа и в CI не входит. Результаты остаются в docs/load/runs/.
 # База на диске, как на основном стенде; --memory держит её в памяти, как в первых запусках Н2.
 # --quick проверяет само средство на малых числах, его результаты ничего не доказывают.
-# Том диска остаётся после запуска: следующему нужен чистый, удалять его только с разрешения пользователя.
+# Том диска остаётся после запуска, а следующий запуск сам удаляет его перед стартом: замер всегда с пустой
+# базы, повторять можно одной командой. Удаляется только том этого стенда нагрузки (<копия>-load_postgres).
 load() {
     python3 -B -c 'import ast, sys; ast.parse(open("load/run.py").read())'
     if [ "${1:-}" = --memory ]; then
