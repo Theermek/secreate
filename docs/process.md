@@ -117,3 +117,43 @@ PR 3 и 10 проверяли, что защита не даёт влить пл
 - **Личные слова** для очистки лежат в `../secreate-sessions/redact.txt`. При появлении
   новых список дополнить, в репозиторий его не переносить.
 - **Диск.** Перед созданием копий смотреть `./dev doctor`; пороги — в решении 012.
+
+## Фаза 2. Продукт
+
+Цель: работающий сервис с эмулятором, сценариями, нагрузкой и описанием для сдачи
+по плану [plan.md](spec/plan.md).
+
+| Задача | PR |
+|---|---|
+| Решения по требованиям, спецификация, план | [14](https://github.com/Theermek/secreate/pull/14), [15](https://github.com/Theermek/secreate/pull/15), [16](https://github.com/Theermek/secreate/pull/16) |
+| О1 | [17](https://github.com/Theermek/secreate/pull/17) |
+| Э1, Э2 | [20](https://github.com/Theermek/secreate/pull/20); [28](https://github.com/Theermek/secreate/pull/28), [32](https://github.com/Theermek/secreate/pull/32) |
+| Я1, Я2, Я3, Я4 | [22](https://github.com/Theermek/secreate/pull/22), [27](https://github.com/Theermek/secreate/pull/27), [31](https://github.com/Theermek/secreate/pull/31), [34](https://github.com/Theermek/secreate/pull/34) |
+| И1, И2, И3 | [21](https://github.com/Theermek/secreate/pull/21), [26](https://github.com/Theermek/secreate/pull/26), [30](https://github.com/Theermek/secreate/pull/30) |
+| С1, С2 | [35](https://github.com/Theermek/secreate/pull/35), [36](https://github.com/Theermek/secreate/pull/36) |
+| Н1, Н2 | [38](https://github.com/Theermek/secreate/pull/38); [39](https://github.com/Theermek/secreate/pull/39), [40](https://github.com/Theermek/secreate/pull/40) |
+| Н3 | PR этой задачи |
+| Процесс и контракты по ходу | [18](https://github.com/Theermek/secreate/pull/18), [19](https://github.com/Theermek/secreate/pull/19), [23](https://github.com/Theermek/secreate/pull/23), [25](https://github.com/Theermek/secreate/pull/25), [29](https://github.com/Theermek/secreate/pull/29), [33](https://github.com/Theermek/secreate/pull/33), [37](https://github.com/Theermek/secreate/pull/37) |
+
+Сокращений из плана не понадобилось: все тесты и этапы нагрузки выполнены.
+
+**Критерии завершения** (по [plan.md](spec/plan.md)):
+
+| № | Критерий | Результат |
+|---|---|---|
+| 1 | Тесты из `verification.md` проходят в CI | Выполнен на каждом PR |
+| 2 | Чистый клон поднимается по README, `demo` и ручной проход выполнены | `demo` и ручной проход — Н1. Чистый клон — в Н3 |
+| 3 | Нагрузка измерена и опубликована | Выполнен: Н2 и решение 041, [отчёт](load/report.md) |
+| 4 | Проход по бэклогу, вопросы отмечены | Выполнен в Н3: незакрытых P1 нет, B02–B04 закрыты допущениями |
+| 5 | Описание для сдачи | [README](../README.md), Н3 |
+| 6 | Реестр без проблем, архив для итогового коммита | Реестр без проблем на 21.12. Архив — последний шаг |
+
+## Передача: сдача
+
+После вливания PR Н3 остаётся только сдача, новых задач нет.
+
+1. Выйти из всех сессий агента и записать их исход (`tools/sessions.py note`).
+2. В терминале: `tools/sessions.py archive --final <полный хеш итогового коммита>`.
+   Веб-чат вне Claude Code уже записан в `manual-sessions.jsonl` (решение 042).
+3. Передать URL репозитория, полный хеш итогового коммита и
+   `../secreate-sessions/agent-sessions.tar.gz`.
