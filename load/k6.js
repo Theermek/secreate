@@ -20,6 +20,8 @@ const created = new Counter('load_created');
 const replays = new Counter('load_replays');
 const replaysBad = new Counter('load_replays_bad');
 const actions = new Counter('load_actions');
+// Успешные ответы: отделяют пропускную способность от потока, где часть ответов — ошибки.
+const okResponses = new Counter('load_ok');
 
 // Критерии из report.md, раздел 3. Пороги только помечают результат, прогон они не прерывают.
 const strict = STAGE === 'day';
@@ -120,6 +122,7 @@ class Session {
       console.error(`${this.login} ${method} ${path}: ${response.status} ${String(response.body).slice(0, 200)}`);
       return null;
     }
+    okResponses.add(1);
     try {
       return { status: response.status, json: response.body ? response.json() : null };
     } catch (e) {
@@ -169,12 +172,11 @@ function initiator(session, random, step) {
         created_n += 1;
         ids = [response.json.id].concat(ids);
         screen = { kind: 'card', path: '/api/tasks/' + response.json.id };
-        // Повтор той же формы: заданий должно остаться столько же (критерий Ц4).
-        if (created_n % 5 === 0) {
-          const again = session.request('POST', '/api/tasks', 'replay', body, headers, [200]);
-          replays.add(1);
-          if (!again || again.json.id !== response.json.id) replaysBad.add(1);
-        }
+        // Повтор той же формы: заданий должно остаться столько же (критерий Ц4 требует
+        // не меньше 20 повторов за этап, поэтому повторяется каждое созданное задание).
+        const again = session.request('POST', '/api/tasks', 'replay', body, headers, [200]);
+        replays.add(1);
+        if (!again || again.json.id !== response.json.id) replaysBad.add(1);
       }
     } else if (action === 'search') {
       show(open(`/api/tasks?q=${searchWord(random)}&size=20&page=0`, 'search'));
