@@ -1,0 +1,27 @@
+# Дополнение для ./dev load. База в памяти: каждый запуск начинается с пустых баз и не оставляет
+# томов. Паузы и пороги приложения обычные, из application.yml: нагрузка измеряет
+# работу в том виде, в каком она идёт у человека. Ограничения памяти — из compose.yaml.
+services:
+  postgres:
+    volumes:
+      - type: tmpfs
+        target: /var/lib/postgresql
+
+  # Нагрузка идёт с той же машины, в той же сети Docker, через web, как браузер.
+  # Запускается только командой load/run.py: docker compose run k6.
+  k6:
+    profiles: [k6]
+    # Версия и хеш закреплены: другой k6 даёт другие цифры. Решение 030, запись о k6 — решение 040.
+    image: grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
+    entrypoint: ["k6"]
+    environment:
+      BASE_URL: http://web
+      K6_NO_USAGE_REPORT: "true"
+      K6_NO_COLOR: "true"
+    volumes:
+      - ./load:/load:ro
+      # Каталог результатов запуска задаёт load/run.py.
+      - ${LOAD_OUT:-/tmp}:/out
+    depends_on:
+      web:
+        condition: service_started

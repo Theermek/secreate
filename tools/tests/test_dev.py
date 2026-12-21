@@ -105,7 +105,7 @@ class WorktreeTest(DevCase):
 
     def test_bad_names_are_refused(self):
         for branch in ("one", "feat/Верх", "feat/a/b", "feat/../x", "feat/verify", "feat/a-verify",
-                       "feat/demo", "feat/a-demo"):
+                       "feat/demo", "feat/a-demo", "feat/load", "feat/a-load"):
             self.assertNotEqual(self.dev("worktree", "add", branch).returncode, 0, branch)
         self.assertFalse(self.copies.exists())
 
@@ -131,16 +131,18 @@ class WorktreeTest(DevCase):
         self.assertIn("docker volume rm secreate-one_postgres", result.stdout)
         self.assertIn("docker image rm secreate-one-verify-app\n", result.stdout)
 
-    def test_remove_stops_demo_stack_of_the_copy(self):
+    def test_remove_stops_demo_and_load_stacks_of_the_copy(self):
         copy = self.add()
         result = self.dev("worktree", "remove", "one", FAKE_DOCKER_PS="abc123")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.log.read_text().splitlines()
-        self.assertTrue([c for c in calls if c.endswith(
-            "ps -aq --filter label=com.docker.compose.project=secreate-one-demo")], calls)
+        for mode in ("demo", "load"):
+            self.assertTrue([c for c in calls if c.endswith(
+                f"ps -aq --filter label=com.docker.compose.project=secreate-one-{mode}")], calls)
         down = [call for call in calls if call.endswith(" down")]
-        self.assertEqual(len(down), 2)
+        self.assertEqual(len(down), 3)
         self.assertIn(f"-p secreate-one-demo -f {copy}/compose.yaml ", down[1])
+        self.assertIn(f"-p secreate-one-load -f {copy}/compose.yaml ", down[2])
 
     def demo_stack(self, copy):
         functions = "/^env_value() {/,/^}/p;/^port_is_busy() {/,/^}/p;/^smoke() {/,/^}/p"
@@ -237,6 +239,24 @@ class WorktreeTest(DevCase):
                        env={**self.env, "COMPOSE_PROJECT_NAME": "secreate"})
         names = {call.split()[0] for call in self.log.read_text().splitlines()}
         self.assertEqual(names, {"[secreate-one-verify]"})
+
+    def test_load_stack_has_own_name_free_ports_and_is_stopped_on_exit(self):
+        copy = self.add()
+        docker = self.tmp / "bin/docker"
+        docker.write_text('#!/bin/sh\necho "$COMPOSE_PROJECT_NAME $COMPOSE_FILE $APP_PORT $WEB_PORT $*" >> "$FAKE_LOG"\n'
+                          '[ "$1 $2" = "compose port" ] && echo 0.0.0.0:1\nexit 0\n')
+        functions = "/^env_value() {/,/^}/p;/^smoke() {/,/^}/p"
+        script = f'set -eu; eval "$(sed -n \'{functions}\' dev)"; smoke load'
+        self.log.write_text("")
+        subprocess.run(["sh", "-c", script], cwd=copy, capture_output=True,
+                       env={**self.env, "COMPOSE_PROJECT_NAME": "secreate"})
+        calls = self.log.read_text().splitlines()
+        self.assertEqual({call.split()[0] for call in calls}, {"secreate-one-load"})
+        self.assertEqual({call.split()[1] for call in calls}, {"compose.yaml:ops/compose.load.yaml"})
+        # Порты свободные, как у verify: стенд нагрузки не занимает обычные.
+        self.assertEqual({call.split()[2] for call in calls}, {"0"})
+        # Единственный стенд: после выхода он гасится.
+        self.assertTrue(calls[-1].endswith(" compose down"), calls[-1])
 
     def test_verify_stack_takes_maven_cache_only_when_given(self):
         docker = self.tmp / "bin/docker"
