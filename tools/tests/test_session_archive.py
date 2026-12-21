@@ -16,7 +16,7 @@ HOME = "/Users/ivan"
 TOKEN = "gh" + "p_" + "a1B2" * 9
 MAIL = "ivan.petrov" + "@" + "mail.test"
 KEY = "-----BEGIN " + "PRIVATE KEY-----\nMIIabc\n-----END " + "PRIVATE KEY-----"
-PRIVATE = (TOKEN, MAIL, "MIIabc", HOME, "-Users-ivan", "тайный ход мысли", "podpis", "acc-1",
+PRIVATE = (TOKEN, MAIL, "MIIabc", "тайный ход мысли", "podpis", "acc-1",
            "Другой-Проект", "внутренняя инструкция")
 
 
@@ -107,15 +107,19 @@ class ArchiveTest(TempCase):
         files = self.contents()
         for name, text in files.items():
             for secret in (*PRIVATE, "xyz123", "pw" * 4, "qwerty", "QUJDQUJD", "снимок", "мысли",
-                           "legit@", "%2FUsers", json.dumps("другой")[1:-1]):
+                           "legit@", json.dumps("другой")[1:-1]):
                 self.assertNotIn(secret.lower(), f"{name}\n{text}".lower(), name)
         self.assertIn("noreply@anthropic.com", files[f"transcripts/{SID}.jsonl"])
         big = files[f"transcripts/{SID}/tool-results/big.txt"]
+        # Метаданные не обезличены: пути и слова человека на месте.
+        self.assertIn(f"{HOME}/x", big)
+        self.assertIn(HOME.replace("/", "%2F"), big)
+        self.assertIn("Моя почта", files[f"transcripts/{SID}.jsonl"])
         self.assertIn("\\nnoreply@anthropic.com", big)
         self.assertEqual(big.count("видно"), 2)  # соседние поля не пострадали
         counted = json.loads(files["redaction.json"])
         for rule in ("token", "email", "private_key", "header", "url_password", "thinking",
-                     "private_term", "home_path", "service_field", "binary"):
+                     "private_term", "service_field", "binary"):
             self.assertGreater(counted["replaced"][rule], 0, rule)
         self.assertEqual(counted["removed_rows"], {
             "attachment:session_context": 1, "new-kind": 1, "session-owner": 1})
@@ -139,7 +143,7 @@ class ArchiveTest(TempCase):
         self.assertEqual((message["kind"], message["uuid"]), ("message", "u1"))
         self.assertIn("Моя почта", message["text"])
         self.assertEqual((approval["kind"], approval["tool"]), ("tool_approved", "Bash"))
-        self.assertTrue(approval["command"].startswith("cd /home/user/"))
+        self.assertTrue(approval["command"].startswith(f"cd {HOME}/"))
         self.assertEqual(len(actions["manual_commits"]), 1)
         self.assertEqual(json.loads(files["usage.json"])["cost"]["amount"], 0.5)
         basis = registry["cost_basis"]
@@ -168,13 +172,13 @@ class ArchiveTest(TempCase):
                 ('\\"thinking": \\\\"тайна\\"\nвидно', "видно"),  # уровни не совпадают
                 ('"thinking": "\\nтайна"\nвидно', "видно"),
                 ('{"pattern": "set-cookie:"}', "set-cookie:"), ("Cookie:\nвидно", "Cookie:\nвидно")):
-            cleaned = session_archive.Cleaner(HOME, []).text(text)
+            cleaned = session_archive.Cleaner([]).text(text)
             self.assertNotIn("тайна", cleaned, text)
             self.assertNotIn("QUJDQUJD", cleaned)
             self.assertIn(visible, cleaned, text)
 
     def test_values_on_several_lines_are_removed_and_seen_by_the_check(self):
-        cleaner = session_archive.Cleaner(HOME, [])
+        cleaner = session_archive.Cleaner([])
         root = self.tmp / "ready"
         root.mkdir()
         pretty = json.dumps({"set-cookie": ["sid=тайна", "b=тайна"], "host": "видно"},
@@ -196,7 +200,7 @@ class ArchiveTest(TempCase):
                 self.assertEqual(self.leaks(root, cleaner), [], variant)
 
     def test_words_that_only_look_like_headers_do_not_block_archive(self):
-        cleaner = session_archive.Cleaner(HOME, [])
+        cleaner = session_archive.Cleaner([])
         root = self.tmp / "ready"
         root.mkdir()
         rows = [{"pattern": "set-cookie:", "path": "x"}, {"text": "Cookie:\nдалее"},
@@ -208,10 +212,12 @@ class ArchiveTest(TempCase):
         self.assertEqual(len(self.leaks(root, cleaner)), 1)
 
     def test_own_check_sees_each_kind_of_leak(self):
-        cleaner = session_archive.Cleaner(HOME, ["другой-проект"])
+        cleaner = session_archive.Cleaner(["другой-проект"])
         root = self.tmp / "ready"
         root.mkdir()
-        for text in (MAIL, HOME, "Другой-Проект", '{\\"thinking\\": \\"мысль\\"}',
+        (root / "a.txt").write_text(f"{HOME}/secreate", encoding="utf-8")
+        self.assertEqual(self.leaks(root, cleaner), [])  # путь — не утечка
+        for text in (MAIL, "Другой-Проект", '{\\"thinking\\": \\"мысль\\"}',
                      '"accountUuid":"1f"', "Cookie: sid=1", "'Authorization': 'Basic x'"):
             (root / "a.txt").write_text(text, encoding="utf-8")
             self.assertEqual(len(self.leaks(root, cleaner)), 1, text)
@@ -274,3 +280,25 @@ echo '[{"File": "/x/a.jsonl", "StartLine": 3, "RuleID": "some-key"}]' >"$out"; e
         # Прошлый сбой хука не исправить, он описан в архиве и не мешает.
         write_jsonl(self.data / "hook-errors.jsonl", [{"error": "x"}])
         self.assertEqual(self.archive("--final"), 0)
+
+    def test_final_archive_ends_manual_session_at_build_time(self):
+        self.register(SID, {"ts": sessions.now(), "event": "SessionStart"},
+                      {"ts": sessions.now(), "event": "SessionEnd"})
+        write_jsonl(self.data / "notes.jsonl", [{"session_id": s, "outcome": "готово"}
+                                                for s in (SID, "abc")])
+        write_jsonl(self.data / "manual-sessions.jsonl", [{
+            "id": "web-chat", "tool": "веб-чат", "started_at": "2025-12-31T23:00:00+00:00",
+            "task": "советы", "outcome": "без кода"}])
+        self.assertEqual(self.archive(), 0)
+        chat = next(r for r in json.loads(self.contents()["registry.json"])["sessions"]
+                    if r["id"] == "web-chat")
+        self.assertIsNone(chat["ended_at"])  # черновой архив ничего не дописывает
+        self.assertEqual(self.archive("--final"), 0)
+        files = self.contents()
+        registry = json.loads(files["registry.json"])
+        chat = next(r for r in registry["sessions"] if r["id"] == "web-chat")
+        built = json.loads(files["usage.json"])["calendar"]["to"]
+        self.assertEqual((chat["ended_at"], chat["status"]), (built, "ended"))
+        self.assertIn("сведения внесены вручную", chat["ended_at_source"])
+        self.assertEqual(chat["capture"], "manual")
+        self.assertIn("время сборки архива", files["README.md"])

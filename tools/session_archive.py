@@ -13,7 +13,6 @@ import tempfile
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
 
 import sessions
 
@@ -106,14 +105,14 @@ def account_ids(paths):
 
 
 class Cleaner:
-    """Убирает секреты и личные данные, считает, сколько и чего убрано."""
+    """Убирает секреты, почту, слова из списка, id аккаунта и рассуждения модели.
 
-    def __init__(self, home, terms):
-        self.home = str(home)
-        self.slug = re.sub(r"[^A-Za-z0-9]", "-", self.home)
+    Имя пользователя, пути, промпты и ход работы остаются: метаданные не обезличиваются
+    (решение 043)."""
+
+    def __init__(self, terms):
         terms = {spelling for term in terms for spelling in spellings(term)}
         self.terms = [t.lower() for t in terms]
-        self.paths = (self.home, quote(self.home, safe=""), self.slug)
         # Длинные раньше: короткое слово может быть началом длинного.
         ordered = sorted(terms, key=len, reverse=True)
         self.term_pattern = re.compile("|".join(map(re.escape, ordered)), re.I) if terms else None
@@ -131,9 +130,6 @@ class Cleaner:
         if self.term_pattern:
             value, hits = self.term_pattern.subn("[удалено]", value)
             self.counts["private_term"] += hits
-        for private, public in zip(self.paths, ("/home/user", "%2Fhome%2Fuser", "-home-user")):
-            self.counts["home_path"] += value.count(private)
-            value = value.replace(private, public)
         return value
 
     def _email(self, match):
@@ -197,7 +193,8 @@ class Cleaner:
 
 
 def read_terms(data):
-    """Личные слова перечислены вне репозитория: сам список тоже личный."""
+    """Посторонние слова и то, что раскрывает секрет (например, хеш коммита с личной
+    почтой), лежат вне репозитория: сам список их раскрывает."""
     path = data / "redact.txt"
     if not path.is_file():
         raise SystemExit(f"Нет {path}: перечислите там слова, которые нужно убрать, "
@@ -346,10 +343,8 @@ def leaks(root, cleaner):
     found = []
     for place, text in places(root):
         lowered = text.lower()
-        # Путь сверяется с учётом регистра: /users/<логин> есть и в адресах GitHub.
         checks = (
-            ("личное слово или путь", any(p in text for p in cleaner.paths)
-             or any(term in lowered for term in cleaner.terms)),
+            ("слово из списка", any(term in lowered for term in cleaner.terms)),
             ("email", any(map(private_email, EMAIL.finditer(text)))),
             ("рассуждения или id аккаунта", NESTED_LEFT.search(text)),
             ("cookie или authorization", any(
@@ -375,6 +370,16 @@ def leaks(root, cleaner):
     return found
 
 
+MANUAL_END = "время сборки итогового архива: окончание не записано, сведения внесены вручную"
+
+
+def close_manual(records, at):
+    """Ручная сессия без окончания шла до сдачи: в итоговом архиве она кончается сборкой."""
+    for record in records:
+        if record["capture"] == "manual" and not record["ended_at"]:
+            record.update(ended_at=at, status="ended", ended_at_source=MANUAL_END)
+
+
 def manual_sessions(registry):
     """Строки README о сессиях вне Claude Code: только то, что записал человек."""
     lines = []
@@ -382,6 +387,8 @@ def manual_sessions(registry):
         if record["capture"] != "manual":
             continue
         until = f" по {record['ended_at']}" if record["ended_at"] else ""
+        if record.get("ended_at_source"):
+            until += " (время сборки архива, окончание не записано)"
         models = f", модель {', '.join(record['models'])}" if record["models"] else ""
         lines.append(f"- Вне Claude Code, сведения внесены вручную (`{record['id']}`): "
                      f"{record['tool']}{models}, с {record['started_at']}{until}. "
@@ -453,10 +460,20 @@ def readme(meta, usage, registry):
 
 ## Очистка
 
-Удалены секреты, почта, личные слова, идентификаторы аккаунта и скрытые рассуждения модели.
-Домашний каталог заменён на `/home/user`. Служебные записи Claude Code вырезаны, но строки,
-на которые ссылаются другие, оставлены с пометкой `removed`. Подсчёт — в `redaction.json`.
-Результат проверен поиском по словам и gitleaks.
+Метаданные не обезличены: промпты, ход работы, имя пользователя и пути остались.
+Удалены только:
+
+- секреты: токены, ключи, пароли в адресах, заголовки `Cookie` и `Authorization`;
+- адреса почты, кроме noreply и тестовых;
+- слова из отдельного списка, который сам их раскрывает: посторонние данные, не относящиеся
+  к заданию (другие проекты на машине), и хеш коммита с личной почтой;
+- идентификаторы аккаунта и организации Claude;
+- скрытые рассуждения модели и их подписи;
+- вложенные картинки: их содержимое не проверить на секреты.
+
+Служебные записи Claude Code (системные инструкции, снимки запросов к API, резервные
+копии файлов) вырезаны, но строки, на которые ссылаются другие, оставлены с пометкой
+`removed`. Подсчёт — в `redaction.json`. Результат проверен поиском по словам и gitleaks.
 """
 
 
@@ -479,7 +496,7 @@ def run(registry, data, repo, commit, final):
     remote = re.sub(r"^git@([^:]+):", r"https://\1/", remote)
 
     journals = [Path(r["transcript"]) for r in registry["sessions"] if r["transcript"]]
-    cleaner = Cleaner(Path.home(), {*read_terms(data), *account_ids(journals)})
+    cleaner = Cleaner({*read_terms(data), *account_ids(journals)})
     with tempfile.TemporaryDirectory() as draft:
         root = Path(draft) / NAME
         texts, skipped, copied = {}, [], {}
@@ -491,6 +508,8 @@ def run(registry, data, repo, commit, final):
             record["transcript"] = copied.get(record["transcript"])
         meta = {"repository": remote, "commit": sha, "generated_at": sessions.now(),
                 "versions": sorted({v for r in registry["sessions"] for v in r["versions"]})}
+        if final:
+            close_manual(registry["sessions"], meta["generated_at"])
         usage = usage_summary(registry["sessions"], meta["generated_at"])
         write_json(root / "registry.json", cleaner.value({**meta, **registry}))
         write_json(root / "usage.json", cleaner.value(usage))
